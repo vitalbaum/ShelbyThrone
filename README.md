@@ -32,7 +32,7 @@ Windows 10/11, 64 бита. Exe не подписан, SmartScreen может п
 
 ## Discord
 
-Помощник Discord позволяет голосу работать через системный прокси вместо TUN. Поддерживается обычный Discord (Electron: Stable, PTB, Canary). Если Discord установлен или обновлён после запуска ShelbyThrone, перезапусти ShelbyThrone.
+Помощник Discord - опция в настройках. Позволяет голосу работать через системный прокси вместо TUN. Поддерживается обычный Discord (Electron: Stable, PTB, Canary). Если Discord установлен или обновлён после запуска ShelbyThrone, перезапусти ShelbyThrone.
 
 **Phoenix/Sunbird пока не поддерживается** — добавим отдельно после официального релиза Phoenix.
 
