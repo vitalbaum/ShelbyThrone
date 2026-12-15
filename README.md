@@ -1,12 +1,12 @@
 # ShelbyThrone
 
-**Форк [Throne](https://github.com/throneproj/Throne).** VPN для Windows, который просто работает: распаковал, добавил VLESS — подключился.
+VPN для Windows, который просто работает: распаковал, добавил VLESS — подключился.
 
 ![Главная](docs/screenshots/home.png)
 
 ## Зачем
 
-Чтобы быстро подключиться к своему VPN-серверу и не возиться с настройками. Можно пустить в VPN весь трафик или только нужные сайты и приложения. Голос в обычном Discord при этом работает без TUN.
+Чтобы быстро подключиться к своему VPN-серверу и не возиться с настройками. Можно пустить в VPN весь трафик или только нужные сайты и приложения. Голос в обычном Discord при этом работает через системный прокси — TUN для этого не нужен.
 
 ## Что умеет
 
@@ -14,7 +14,7 @@
 - Ссылки, подписки, несколько профилей и проверка задержки.
 - Весь трафик через VPN или только выбранные сайты и приложения.
 - Системный прокси или TUN.
-- Голос обычного Discord (Stable, PTB, Canary) без TUN — помощник включается сам.
+- Голос обычного Discord (Stable, PTB, Canary) через системный прокси вместо TUN — помощник включается сам.
 - Portable: все данные лежат рядом с exe.
 
 ## Скачать
@@ -32,17 +32,17 @@ Windows 10/11, 64 бита. Exe не подписан, SmartScreen может п
 
 ## Discord
 
-Помощник настраивает голос обычного Discord (Electron) без TUN. Если Discord установлен или обновлён после запуска ShelbyThrone, перезапусти ShelbyThrone.
+Помощник Discord позволяет голосу работать через системный прокси вместо TUN. Поддерживается обычный Discord (Electron: Stable, PTB, Canary). Если Discord установлен или обновлён после запуска ShelbyThrone, перезапусти ShelbyThrone.
 
 **Phoenix/Sunbird пока не поддерживается** — добавим отдельно после официального релиза Phoenix.
 
 ## Скриншоты
 
-![Правила](docs/screenshots/rules.png)
+![Настройки](docs/screenshots/settings.png)
 
 ## Благодарности
 
-- [throneproj/Throne](https://github.com/throneproj/Throne) — проект, от которого ShelbyThrone является форком.
+- [throneproj/Throne](https://github.com/throneproj/Throne) — идеи, форматы и оформление, вдохновившие ShelbyThrone.
 - [SagerNet/sing-box](https://github.com/SagerNet/sing-box) — маршрутизация.
 - [XTLS/Xray-core](https://github.com/XTLS/Xray-core) — XHTTP.
 - [runetfreedom/discord-voice-proxy](https://github.com/runetfreedom/discord-voice-proxy) и [runetfreedom/force-proxy](https://github.com/runetfreedom/force-proxy) — голос Discord.
