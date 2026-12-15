@@ -42,7 +42,7 @@ Windows 10/11, 64 бита. Exe не подписан, SmartScreen может п
 
 ## Благодарности
 
-- [throneproj/Throne](https://github.com/throneproj/Throne) — идеи, форматы и оформление, вдохновившие ShelbyThrone.
+- [throneproj/Throne](https://github.com/throneproj/Throne) — идеи, вдохновившие ShelbyThrone.
 - [SagerNet/sing-box](https://github.com/SagerNet/sing-box) — маршрутизация.
 - [XTLS/Xray-core](https://github.com/XTLS/Xray-core) — XHTTP.
 - [runetfreedom/discord-voice-proxy](https://github.com/runetfreedom/discord-voice-proxy) и [runetfreedom/force-proxy](https://github.com/runetfreedom/force-proxy) — голос Discord.
