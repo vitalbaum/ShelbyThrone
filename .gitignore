@@ -1,0 +1,7 @@
+native/target/
+native/dev-data/
+data/
+qa/
+.cache/
+*.zip
+*.log

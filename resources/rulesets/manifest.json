@@ -1,0 +1,529 @@
+{
+    "schemaVersion":  1,
+    "generatedAt":  "2026-12-14T17:40:12Z",
+    "singBoxVersion":  "1.14.9",
+    "forkop":  {
+                   "repository":  "ushan0v/forkop-lists",
+                   "tag":  "2026-12-13-1637",
+                   "releaseUrl":  "https://github.com/ushan0v/forkop-lists/releases/tag/2026-12-13-1637",
+                   "manifestGeneratedAt":  "2026-12-13T16:36:07+00:00",
+                   "listsCount":  28
+               },
+    "counts":  {
+                   "total":  31,
+                   "forkop":  29,
+                   "custom":  2,
+                   "valid":  31,
+                   "invalid":  0
+               },
+    "validationMethod":  "Сигнатура SRS + \u0027sing-box rule-set decompile\u0027 + подсчёт записей; для кастомных — \u0027sing-box rule-set match\u0027 по каждому домену и отрицательная проверка. Отдельный validate_rulesets.ps1 дополнительно выполняет \u0027sing-box check\u0027 с конфигом, подключающим все rule-set. В sing-box 1.14 команды \u0027rule-set validate\u0027 нет.",
+    "files":  [
+                  {
+                      "id":  "steam-workshop",
+                      "file":  "steam-workshop.srs",
+                      "category":  "custom",
+                      "source":  "ShelbyThrone",
+                      "entryCount":  4,
+                      "sizeBytes":  123,
+                      "sha256":  "7afdcecbb5b6857fae7e04b35fd6456eb132e0e5aca82c6b06890739667d7665",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  {
+                                                       "checked":  true,
+                                                       "expected":  [
+                                                                        "steamcommunity.com",
+                                                                        "steamusercontent.com",
+                                                                        "steamstatic.com",
+                                                                        "steamcommunity-a.akamaihd.net"
+                                                                    ],
+                                                       "matched":  [
+                                                                       "steamcommunity.com",
+                                                                       "steamusercontent.com",
+                                                                       "steamstatic.com",
+                                                                       "steamcommunity-a.akamaihd.net"
+                                                                   ],
+                                                       "unmatched":  [
+
+                                                                     ],
+                                                       "negative":  {
+                                                                        "domain":  "shelby-negative-check.invalid",
+                                                                        "ok":  true
+                                                                    },
+                                                       "ok":  true
+                                                   },
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "cloudflare-basic",
+                      "file":  "cloudflare-basic.srs",
+                      "category":  "custom",
+                      "source":  "ShelbyThrone",
+                      "entryCount":  3,
+                      "sizeBytes":  89,
+                      "sha256":  "cd14c1efc34f9e47fb104ce3940253b8bf9c89a8f877bbed316cf7b919ad84bf",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  {
+                                                       "checked":  true,
+                                                       "expected":  [
+                                                                        "cloudflare.com",
+                                                                        "challenges.cloudflare.com",
+                                                                        "cloudflare-ech.com"
+                                                                    ],
+                                                       "matched":  [
+                                                                       "cloudflare.com",
+                                                                       "challenges.cloudflare.com",
+                                                                       "cloudflare-ech.com"
+                                                                   ],
+                                                       "unmatched":  [
+
+                                                                     ],
+                                                       "negative":  {
+                                                                        "domain":  "shelby-negative-check.invalid",
+                                                                        "ok":  true
+                                                                    },
+                                                       "ok":  true
+                                                   },
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ru-blocked-all",
+                      "file":  "forkop-ru-blocked-all.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  76036,
+                      "sizeBytes":  494121,
+                      "sha256":  "0fb969b3fa6c03a08de52514d91cc30823c2e477b2f81ea122371bf5211bb867",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ru-blocked-rkn",
+                      "file":  "forkop-ru-blocked-rkn.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  74665,
+                      "sizeBytes":  487222,
+                      "sha256":  "8190dc04e9f21524677928e8089a4f7b7b740fd145e679f2ee6c71bfcbfafd6c",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ru-blocked-geo",
+                      "file":  "forkop-ru-blocked-geo.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  1418,
+                      "sizeBytes":  10352,
+                      "sha256":  "99981a63a8d375db9bca6636d63ad850aab04e73b885403f0e1b7c9f5f211bb3",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ru-only",
+                      "file":  "forkop-ru-only.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  1092,
+                      "sizeBytes":  6879,
+                      "sha256":  "01abe1ef2a9a8e33013981e6c557892a24c0192d5220aa9b587aff0148b9c589",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ua-blocked",
+                      "file":  "forkop-ua-blocked.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  1344,
+                      "sizeBytes":  9275,
+                      "sha256":  "7dc5c139cf2da4298342cfc3c475cd267e88d6e2441038bf9f1cbb3bfa0e1e49",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ai",
+                      "file":  "forkop-ai.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  231,
+                      "sizeBytes":  2273,
+                      "sha256":  "a91833747936a84928b2f8f8b3236187a147caec7a9acfc34ec1dfa30f54c9ec",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-chatgpt",
+                      "file":  "forkop-chatgpt.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  23,
+                      "sizeBytes":  414,
+                      "sha256":  "aced084aea897be0e2a084ec55589428e9744a726d924b0c9b54749c3b34bc32",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-claude",
+                      "file":  "forkop-claude.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  24,
+                      "sizeBytes":  365,
+                      "sha256":  "69c3ebd029914e4f2206f4c10d73c0796e2e8ecc580f2cd447214aee63dc81cf",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-cloudflare",
+                      "file":  "forkop-cloudflare.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  26,
+                      "sizeBytes":  300,
+                      "sha256":  "a2e5cf106baa1ecbac5f95aa3f3e4b392dd5ede2a188319da4a66e92a69c1f89",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-digitalocean",
+                      "file":  "forkop-digitalocean.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  229,
+                      "sizeBytes":  998,
+                      "sha256":  "1d52e5fdb6c8791d9261348a7325358f82afd5d8a3feefca5cd331e78419c667",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-discord",
+                      "file":  "forkop-discord.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  38,
+                      "sizeBytes":  558,
+                      "sha256":  "0434a7307e40a3f7220c8782c554056143dde4563e5906799357a4a19e763686",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-facebook",
+                      "file":  "forkop-facebook.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  398,
+                      "sizeBytes":  3072,
+                      "sha256":  "1a364db715881ee6be527a1b2cb9da1eca8d46e5587ab3277db0028e7ab26839",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-gemini",
+                      "file":  "forkop-gemini.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  53,
+                      "sizeBytes":  593,
+                      "sha256":  "1fde078135af6ca6519c659c7649a8e4d1e5b6d248ee2ad4daac784ac2b3b78d",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-github",
+                      "file":  "forkop-github.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  60,
+                      "sizeBytes":  727,
+                      "sha256":  "1820491048e4e1affb2630ee37ba2f9fd8af476bd9ff291e0fd60724490423c9",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-google-play",
+                      "file":  "forkop-google-play.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  15,
+                      "sizeBytes":  326,
+                      "sha256":  "cfdb61c5a43222bc22a564bfbbff540d9f5c726ccd2d4c61acf3fc76c1b918d2",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-hetzner",
+                      "file":  "forkop-hetzner.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  94,
+                      "sizeBytes":  694,
+                      "sha256":  "2b8f5b9745d849dbee9bd20dcc6f6b4bb25d34b3f8a47d59413771828f4a4a01",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-instagram",
+                      "file":  "forkop-instagram.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  75,
+                      "sizeBytes":  711,
+                      "sha256":  "a3c7afb92797af4cfc908513423f574c07e5cec2b13055d4d17e06e01b4586b7",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ovh",
+                      "file":  "forkop-ovh.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  689,
+                      "sizeBytes":  3637,
+                      "sha256":  "805be4db79acc5e1c457d414fd64456f39eb0d263b8df257e1aad709dabac930",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-roblox",
+                      "file":  "forkop-roblox.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  59,
+                      "sizeBytes":  617,
+                      "sha256":  "bb0feca91f7ded3c908d048dc93e7e069898e425d5a76ced0584928a7c2034ac",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-spotify",
+                      "file":  "forkop-spotify.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  25,
+                      "sizeBytes":  361,
+                      "sha256":  "fcb8b834c10d830fc86423d6771370d7304396580db276635632f30504ac14f9",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-supercell",
+                      "file":  "forkop-supercell.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  24,
+                      "sizeBytes":  312,
+                      "sha256":  "cd17d850792f71146e42250cede8103e93a0e4103d48171716d354ed7cc82f03",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-telegram",
+                      "file":  "forkop-telegram.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  33,
+                      "sizeBytes":  366,
+                      "sha256":  "42e75cd3387a2d1788b45a75f91cd95045fb6c523206a1bf4574aa572568a251",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-tiktok",
+                      "file":  "forkop-tiktok.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  41,
+                      "sizeBytes":  503,
+                      "sha256":  "038063b2f379bee9fe615a477ce4446a2c29c08cca48b40a9f7c56d014bf76f2",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-twitch",
+                      "file":  "forkop-twitch.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  35,
+                      "sizeBytes":  438,
+                      "sha256":  "de69ef16d0822eff79b7a1ac2d4b66cbf72646797dfbdb6a7314d796b1d7e805",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-whatsapp",
+                      "file":  "forkop-whatsapp.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  134,
+                      "sizeBytes":  710,
+                      "sha256":  "9476763f9a40678f98935490b18d90f9ed143601bcfeb2fe107aa5cff9d7428d",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-x",
+                      "file":  "forkop-x.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  44,
+                      "sizeBytes":  478,
+                      "sha256":  "4018eb8c497e10b9a702d9943e1709eb911e3d0d349c6c98c18fed8c391c7090",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-youtube",
+                      "file":  "forkop-youtube.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  181,
+                      "sizeBytes":  1185,
+                      "sha256":  "1273cf10ba1c7e83e4cc4e35df30bf83cb7fd350e19615a339a2cec4a6522d5e",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "forkop-ads",
+                      "file":  "forkop-ads.srs",
+                      "category":  "forkop",
+                      "source":  "forkop-lists",
+                      "entryCount":  233808,
+                      "sizeBytes":  1818041,
+                      "sha256":  "2a73c25d008958251e9ba66ebc0cf3e62d32f83bdb8581ca4481a334bf399390",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  },
+                  {
+                      "id":  "allow-porn",
+                      "file":  "porn.srs",
+                      "category":  "forkop",
+                      "source":  "allow-domains",
+                      "entryCount":  51,
+                      "sizeBytes":  494,
+                      "sha256":  "7f7d514ef002cf9d92125759955404703b0b50b194dde52df9f8030352d99e86",
+                      "validation":  {
+                                         "srsSignature":  true,
+                                         "decompile":  true,
+                                         "match":  null,
+                                         "ok":  true
+                                     }
+                  }
+              ]
+}

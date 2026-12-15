@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">ShelbyThrone</title>
+  <desc id="desc">Три взлетающие ленты-пика с кристаллом в центре на графитовой плитке — знак ShelbyThrone.</desc>
+  <defs>
+    <linearGradient id="tile" x1="70" y1="24" x2="452" y2="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#202f3e"/>
+      <stop offset="0.42" stop-color="#131c26"/>
+      <stop offset="1" stop-color="#080c11"/>
+    </linearGradient>
+    <radialGradient id="tileGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(150 60) rotate(54) scale(470 400)">
+      <stop offset="0" stop-color="#36e6b0" stop-opacity="0.26"/>
+      <stop offset="0.5" stop-color="#25b8ff" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#25b8ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(256 296) rotate(90) scale(216 190)">
+      <stop offset="0" stop-color="#34e3b0" stop-opacity="0.34"/>
+      <stop offset="0.52" stop-color="#25b8ff" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#25b8ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gradL" x1="104" y1="388" x2="150" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1cc793"/>
+      <stop offset="0.5" stop-color="#3be4b5"/>
+      <stop offset="1" stop-color="#8df8da"/>
+    </linearGradient>
+    <linearGradient id="gradC" x1="256" y1="388" x2="256" y2="146" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4debc2"/>
+      <stop offset="0.5" stop-color="#4be0dc"/>
+      <stop offset="1" stop-color="#2fc4ff"/>
+    </linearGradient>
+    <linearGradient id="gradR" x1="408" y1="388" x2="382" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2192e2"/>
+      <stop offset="0.55" stop-color="#2cb8fa"/>
+      <stop offset="1" stop-color="#6fe4ff"/>
+    </linearGradient>
+    <linearGradient id="sheenL" x1="112" y1="360" x2="124" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="sheenR" x1="400" y1="360" x2="388" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="gem" x1="234" y1="76" x2="280" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f4fffc"/>
+      <stop offset="0.42" stop-color="#a4f9e8"/>
+      <stop offset="1" stop-color="#31bff7"/>
+    </linearGradient>
+    <linearGradient id="gemFacet" x1="256" y1="80" x2="256" y2="198" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="plinth" x1="80" y1="392" x2="432" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#27dba5"/>
+      <stop offset="0.48" stop-color="#43e8cc"/>
+      <stop offset="1" stop-color="#25b8ff"/>
+    </linearGradient>
+    <linearGradient id="plinthSheen" x1="96" y1="378" x2="416" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.15"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.2"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="34" y1="16" x2="478" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="0.32" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="0.68" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#36e6b0" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="underBar" x1="150" y1="432" x2="362" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#36e6b0" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#49e8d8" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#25b8ff" stop-opacity="0.6"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="12" y="12" width="488" height="488" rx="116"/>
+    </clipPath>
+  </defs>
+
+  <!-- Графитовая плитка -->
+  <g clip-path="url(#tileClip)">
+    <rect x="12" y="12" width="488" height="488" fill="url(#tile)"/>
+    <rect x="12" y="12" width="488" height="488" fill="url(#tileGlow)"/>
+    <circle cx="256" cy="296" r="216" fill="url(#halo)"/>
+  </g>
+
+  <!-- Три ленты-пика -->
+  <path d="M100 388 C100 330 106 252 114 194 C136 258 170 334 184 388 Z" fill="url(#gradL)"/>
+  <path d="M412 388 C412 330 406 252 398 194 C376 258 342 334 328 388 Z" fill="url(#gradR)"/>
+  <path d="M256 146 C266 214 288 300 308 388 L204 388 C224 300 246 214 256 146 Z" fill="url(#gradC)"/>
+
+  <!-- Блики на лентах -->
+  <path d="M105 372 C105 332 109 280 114 236 C118 282 121 330 123 372 Z" fill="url(#sheenL)"/>
+  <path d="M407 372 C407 332 403 280 398 236 C394 282 391 330 389 372 Z" fill="url(#sheenR)"/>
+  <path d="M238 368 C234 300 240 232 251 182 C250 240 254 306 262 368 Z" fill="#ffffff" opacity="0.16"/>
+
+  <!-- Кристалл в центре -->
+  <path d="M256 74 L279 140 L256 200 L233 140 Z" fill="url(#gem)"/>
+  <path d="M256 78 L256 197 L235 140 Z" fill="url(#gemFacet)"/>
+  <path d="M256 74 L279 140 L256 200 L233 140 Z" stroke="#ffffff" stroke-opacity="0.5" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M256 74 L256 200" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5"/>
+  <path d="M336 90 C338.5 101 343 105.5 354 108 C343 110.5 338.5 115 336 126 C333.5 115 329 110.5 318 108 C329 105.5 333.5 101 336 90 Z" fill="#e6fdff" opacity="0.86"/>
+
+  <!-- Плинт -->
+  <rect x="80" y="372" width="352" height="42" rx="21" fill="url(#plinth)"/>
+  <rect x="96" y="377" width="320" height="6" rx="3" fill="url(#plinthSheen)"/>
+  <rect x="150" y="428" width="212" height="12" rx="6" fill="url(#underBar)"/>
+
+  <!-- Кромка плитки -->
+  <rect x="13.5" y="13.5" width="485" height="485" rx="114.5" stroke="url(#rim)" stroke-width="3"/>
+</svg>

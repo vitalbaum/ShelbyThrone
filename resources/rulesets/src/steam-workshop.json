@@ -1,0 +1,13 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "domain_suffix": [
+        "steamcommunity.com",
+        "steamusercontent.com",
+        "steamstatic.com",
+        "steamcommunity-a.akamaihd.net"
+      ]
+    }
+  ]
+}

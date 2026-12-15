@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "domain_suffix": [
+        "cloudflare.com",
+        "challenges.cloudflare.com",
+        "cloudflare-ech.com"
+      ]
+    }
+  ]
+}
