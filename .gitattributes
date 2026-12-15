@@ -1,0 +1,7 @@
+# ShelbyThrone is written in Rust. Bundled binaries, rulesets, fonts and images
+# are third-party assets and should not affect the GitHub language bar.
+*.rs linguist-language=Rust
+resources/cores/** linguist-vendored
+resources/rulesets/** linguist-vendored
+native/assets/** linguist-vendored
+docs/** linguist-documentation
