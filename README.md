@@ -51,4 +51,4 @@ Windows 10/11, 64 бита. Exe не подписан, SmartScreen может п
 - [rsms/inter](https://github.com/rsms/inter) и [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) — шрифты.
 - [emilk/egui](https://github.com/emilk/egui) — интерфейс; остальные библиотеки — в `native/Cargo.toml`.
 
-Лицензии и атрибуция компонентов — в [NOTICE.md](resources/rulesets/NOTICE.md) и [ARCHITECTURE.md](ARCHITECTURE.md).
+Лицензия ShelbyThrone — GPL-3.0 ([LICENSE](LICENSE)). Лицензии и атрибуция компонентов — в [NOTICE.md](resources/rulesets/NOTICE.md) и [ARCHITECTURE.md](ARCHITECTURE.md).
