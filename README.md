@@ -21,7 +21,7 @@ VPN клиент для Windows, который просто работает: �
 
 ## Скачать
 
-Готовые сборки — в [Releases](../../releases/latest). Как запускать portable — в [README_PORTABLE.md](README_PORTABLE.md).
+Готовые сборки — в [Releases](../../releases/latest). В каждом релизе один архив с версией в имени — `ShelbyThrone_portable_<версия>.zip` (например, `ShelbyThrone_portable_1.1.3.zip`). Как запускать portable — в [README_PORTABLE.md](README_PORTABLE.md).
 
 ## Быстрый старт
 
@@ -85,7 +85,7 @@ Windows 10/11, 64 бита. Exe не подписан, SmartScreen может п
 
 ## Обновления
 
-Вкладка «Обновления» объединяет обновление самого ShelbyThrone и компонентов: sing-box, Xray, droute для обычного Discord и droute для Phoenix.
+Вкладка «Обновления» объединяет обновление самого ShelbyThrone и компонентов: sing-box, Xray, droute для обычного Discord и droute для Phoenix. Приложение скачивает из последнего релиза один архив с версией в имени — `ShelbyThrone_portable_<версия>.zip`; версия должна совпадать с тегом релиза.
 
 ![Обновления и список изменений](docs/screenshots/updates.png)
 

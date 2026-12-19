@@ -312,12 +312,16 @@ fn asset_for(id: ComponentId, release: &Release) -> Option<Asset> {
         })
     };
     match id {
-        ComponentId::App => pick("ShelbyThrone_portable.zip").or_else(|| {
-            // В релизных архивах имя часто содержит версию. Старый updater
-            // искал только файл без версии, поэтому поддерживаем оба варианта.
+        // Архив приложения всегда версионирован. Имя строится из тега
+        // релиза, чтобы файл без версии нельзя было случайно выбрать.
+        ComponentId::App => {
             let version = release.tag.trim_start_matches('v');
-            pick(&format!("ShelbyThrone_portable_{version}.zip"))
-        }),
+            if version.is_empty() {
+                None
+            } else {
+                pick(&format!("ShelbyThrone_portable_{version}.zip"))
+            }
+        }
         ComponentId::Xray => pick("Xray-windows-64.zip"),
         ComponentId::DrouteElectron | ComponentId::DroutePhoenix => {
             let a = pick("droute.zip")?;
@@ -876,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn app_update_accepts_versioned_portable_archive() {
+    fn app_update_requires_versioned_portable_archive() {
         let release = Release {
             tag: "v1.1.1".to_string(),
             url: "https://github.com/vitalbaum/ShelbyThrone/releases/tag/v1.1.1".to_string(),
@@ -892,16 +896,33 @@ mod tests {
         let asset = asset_for(ComponentId::App, &release).expect("архив с версией в имени");
         assert_eq!(asset.name, "ShelbyThrone_portable_1.1.1.zip");
 
-        let canonical = Release {
+        let unversioned = Release {
+            tag: "v1.1.1".to_string(),
+            url: "https://github.com/vitalbaum/ShelbyThrone/releases/tag/v1.1.1".to_string(),
+            body: String::new(),
+            prerelease: false,
             assets: vec![Asset {
                 name: "ShelbyThrone_portable.zip".to_string(),
+                url: "https://example.test/ShelbyThrone_portable.zip".to_string(),
                 ..release.assets[0].clone()
             }],
-            ..release
         };
-        assert_eq!(
-            asset_for(ComponentId::App, &canonical).expect("архив без версии").name,
-            "ShelbyThrone_portable.zip"
+        assert!(
+            asset_for(ComponentId::App, &unversioned).is_none(),
+            "архив без версии не должен выбираться"
+        );
+
+        let wrong_version = Release {
+            assets: vec![Asset {
+                name: "ShelbyThrone_portable_1.1.0.zip".to_string(),
+                url: "https://example.test/ShelbyThrone_portable_1.1.0.zip".to_string(),
+                ..release.assets[0].clone()
+            }],
+            ..unversioned
+        };
+        assert!(
+            asset_for(ComponentId::App, &wrong_version).is_none(),
+            "версия в имени архива должна совпадать с тегом релиза"
         );
     }
 
