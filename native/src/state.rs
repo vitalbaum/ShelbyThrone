@@ -167,9 +167,6 @@ pub struct AppState {
     /// Выход может быть запрошен одновременно крестиком, треем и `run()`.
     /// Тяжёлую остановку выполняем ровно один раз.
     pub shutdown_started: AtomicBool,
-    /// Идёт выбор ветки Discord: в это время фоновый наблюдатель не должен
-    /// применять droute самостоятельно, пока мы сами закрываем и запускаем Discord.
-    pub discord_switching: AtomicBool,
     /// Кэш списка правил: не читает файлы на каждый кадр/опрос.
     pub rule_sets_cache: Mutex<(u64, Vec<RuleSetInfo>)>,
 }
@@ -485,40 +482,107 @@ impl AppState {
     /// Применить настройку встроенного помощника Discord: поставить/обновить DLL и
     /// фоновый SOCKS или полностью выключить его.
     pub fn apply_discord_helper_blocking(&self) -> Result<String, String> {
+        self.apply_discord_helper_inner(false)
+    }
+
+    /// Явное переключение тумблера «Discord через VPN». В отличие от
+    /// фонового обновления настроек всегда перезапускает открытый Discord:
+    /// включение — уже с droute, выключение — уже в обычном режиме.
+    pub fn apply_discord_helper_after_toggle_blocking(&self) -> Result<String, String> {
+        self.apply_discord_helper_inner(true)
+    }
+
+    fn apply_discord_helper_inner(&self, force_restart: bool) -> Result<String, String> {
         let _discord = self.lock_discord();
         if self.shutdown_started.load(Ordering::SeqCst) {
             return Err("ShelbyThrone уже завершает работу — Discord не изменяется".to_string());
         }
         let settings = self.current_settings();
-        if settings.discord_helper {
-            let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
-            let (relay_port, _) = crate::discord_helper::ports(&settings);
-            let droute = crate::discord_droute::apply(
+        if !settings.discord_helper {
+            let msg = self.restore_discord_stock_blocking(true, force_restart)?;
+            self.log("info", &format!("Discord / droute: {msg}"));
+            return Ok(msg);
+        }
+
+        let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
+        let (relay_port, _) = crate::discord_helper::ports(&settings);
+        let running = crate::discord_droute::running_clients();
+        let pending = crate::discord_droute::pending_clients();
+
+        // Явное включение и ситуация «клиент уже открыт, а патч ещё не готов»
+        // не заставляют пользователя вручную закрывать Discord. Закрываем его
+        // только в этот момент, ставим интеграцию для всех найденных клиентов
+        // и снова открываем те же самые клиенты.
+        if crate::discord_droute::discord_running() && (force_restart || !pending.is_empty()) {
+            crate::discord_droute::close_discord_blocking().map_err(|e| {
+                format!("Не удалось закрыть Discord для применения droute: {e}")
+            })?;
+            let droute = match crate::discord_droute::apply(
                 &self.resources_dir,
                 relay_port,
                 &self.data_dir,
-                settings.discord_branch,
-            )?;
-            let msg = format!("{relay}; {droute}");
+            ) {
+                Ok(msg) => msg,
+                Err(e) => {
+                    // Не оставляем пользователя без Discord, если установка не
+                    // удалась. Запускаем те же клиенты обычным способом.
+                    let running_paths: Vec<std::path::PathBuf> = running
+                        .iter()
+                        .map(|client| client.launch_path.clone())
+                        .collect();
+                    let restored = match crate::discord_droute::relaunch_stock(&running_paths) {
+                        Ok(n) => format!("Discord снова открыт в обычном режиме ({n})"),
+                        Err(launch) => format!("Discord не удалось открыть автоматически: {launch}"),
+                    };
+                    return Err(format!("{e}; {restored}"));
+                }
+            };
+            let launched = crate::discord_droute::launch_running_with_integration(&running);
+            let msg = match &launched {
+                Ok(n) => format!(
+                    "{relay}; {droute}; Discord перезапущен с droute ({n})"
+                ),
+                Err(e) => format!(
+                    "{relay}; {droute}; droute применён, но Discord не открылся автоматически: {e}"
+                ),
+            };
             self.log("info", &format!("Discord / droute: {msg}"));
-            Ok(msg)
-        } else {
-            let msg = self.restore_discord_stock_blocking(true)?;
-            self.log("info", &format!("Discord / droute: {msg}"));
-            Ok(msg)
+            if let Err(e) = launched {
+                return Err(e);
+            }
+            return Ok(msg);
         }
+
+        // Discord закрыт или уже полностью настроен: установка не требует
+        // остановки процессов и может сразу обновить адрес локального шлюза.
+        let droute = crate::discord_droute::apply(
+            &self.resources_dir,
+            relay_port,
+            &self.data_dir,
+        )?;
+        let msg = format!("{relay}; {droute}");
+        self.log("info", &format!("Discord / droute: {msg}"));
+        Ok(msg)
     }
 
     /// Вернуть Discord в исходное состояние: закрыть его, если он открыт,
     /// снять droute вместе с ярлыками, реестром и служебными файлами, погасить
     /// SOCKS-помощник и убрать его автозапуск. Если Discord был открыт,
     /// после успешной очистки запускаем те же клиенты уже без обходов.
-    fn restore_discord_stock_blocking(&self, relaunch: bool) -> Result<String, String> {
+    fn restore_discord_stock_blocking(
+        &self,
+        relaunch: bool,
+        force_running_reset: bool,
+    ) -> Result<String, String> {
         let mut notes: Vec<String> = Vec::new();
         let running = crate::discord_droute::running_client_paths();
         let droute_installed = crate::discord_droute::any_integration_installed(&self.data_dir);
+        let helper_enabled = self.current_settings().discord_helper;
+        let should_close = relaunch
+            && !running.is_empty()
+            && (force_running_reset || helper_enabled || droute_installed);
         let mut closed = false;
-        if droute_installed && crate::discord_droute::discord_running() {
+        if should_close {
             crate::discord_droute::close_discord_blocking().map_err(|e| {
                 format!("Не удалось закрыть Discord для восстановления исходного состояния: {e}")
             })?;
@@ -540,21 +604,11 @@ impl AppState {
         }
         notes.push(droute);
 
-        if !remaining.is_empty() {
-            // Не оставляем пропатченный Discord без локального шлюза. Это
-            // аварийная ветка: в норме после закрытия клиента файлы свободны.
-            let _ = crate::discord_helper::ensure(
-                &self.current_settings(),
-                &self.data_dir,
-                &self.resources_dir,
-            );
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = crate::autostart::discord_helper_autostart(true, &exe);
-            }
-            return Err(format!(
-                "не всё наследие droute удалось убрать: {}",
-                remaining.join(", ")
-            ));
+        // После снятия droute Discord снова идёт напрямую через маршрут
+        // Windows/роутера. Сбрасываем DNS-кэш, чтобы старые ответы локального
+        // ядра или SOCKS-помощника не задерживали подключение через Forkop.
+        if crate::win::flush_dns_cache() {
+            notes.push("DNS-кэш Windows сброшен для обычного маршрута".to_string());
         }
 
         let helper = crate::discord_helper::disable(&self.data_dir, &self.resources_dir);
@@ -567,7 +621,11 @@ impl AppState {
             }
         }
 
-        let relaunched = if relaunch && closed && !running.is_empty() && helper_ok {
+        // Открываем Discord даже при ошибке остановки уже ненужного
+        // SOCKS-помощника: отсутствие интеграции не должно оставлять
+        // пользователя без клиента. При неполной очистке файлов droute
+        // сначала пытаемся не запускать пропатченный клиент.
+        let relaunched = if relaunch && closed && !running.is_empty() && remaining.is_empty() {
             match crate::discord_droute::relaunch_stock(&running) {
                 Ok(0) => None,
                 Ok(n) => {
@@ -583,6 +641,12 @@ impl AppState {
         };
 
         let msg = notes.join("; ");
+        if !remaining.is_empty() {
+            return Err(format!(
+                "{msg}; не всё наследие droute удалось убрать: {}",
+                remaining.join(", ")
+            ));
+        }
         if !helper_ok {
             return Err(msg);
         }
@@ -590,112 +654,6 @@ impl AppState {
             return Err(format!("{msg}; {e}"));
         }
         Ok(msg)
-    }
-
-    fn set_discord_branch_setting(&self, branch: DiscordBranch) -> Result<(), String> {
-        let mut inner = self.lock_inner();
-        if inner.settings.discord_branch == branch {
-            return Ok(());
-        }
-        inner.settings.discord_branch = branch;
-        self.save_settings_locked(&inner)
-    }
-
-    /// Сохранить выбор ветки Discord и применить его. Если Discord был открыт,
-    /// ShelbyThrone сам закроет его, заменит интеграцию droute и запустит
-    /// выбранный клиент снова. При ошибке возвращаем прежнюю ветку.
-    pub fn switch_discord_branch_blocking(&self, next: Settings) -> Result<String, String> {
-        if self.discord_switching.swap(true, Ordering::SeqCst) {
-            return Err("Переключение Discord уже выполняется.".to_string());
-        }
-        let result = self.switch_discord_branch_inner(next);
-        self.discord_switching.store(false, Ordering::SeqCst);
-        match &result {
-            Ok(msg) => self.log("info", &format!("Discord: {msg}")),
-            Err(e) => self.log("warn", &format!("Discord: {e}")),
-        }
-        result
-    }
-
-    fn switch_discord_branch_inner(&self, next: Settings) -> Result<String, String> {
-        let previous = self.current_settings();
-        let old_branch = previous.discord_branch;
-        let branch = next.discord_branch;
-        let enabled = next.discord_helper;
-        // update_settings сохраняет все поля, перезапускает ядро при смене
-        // сетевых настроек и сам применяет droute, когда Discord закрыт.
-        self.update_settings(next)?;
-        if !enabled {
-            return Ok(format!(
-                "Выбрано: {}. «Discord через VPN» выключен — выбор сохранён.",
-                branch.title()
-            ));
-        }
-        let settings = self.current_settings();
-        let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
-        let (relay_port, _) = crate::discord_helper::ports(&settings);
-        let resources = &self.resources_dir;
-        let data = &self.data_dir;
-
-        if !crate::discord_droute::discord_running() {
-            let msg = crate::discord_droute::apply(resources, relay_port, data, branch)?;
-            if !crate::discord_droute::branch_available(branch) {
-                return Ok(format!(
-                    "{relay}; {msg}. Выбор ветки сохранён; после установки клиента переключите ветку или перезапустите ShelbyThrone."
-                ));
-            }
-            return Ok(format!("{relay}; {msg}"));
-        }
-
-        // Запоминаем, какой именно клиент был открыт (Stable/PTB/Canary),
-        // чтобы после смены ветки запустить его же.
-        let running_paths = crate::discord_droute::running_client_paths();
-        crate::discord_droute::close_discord_blocking()
-            .map_err(|e| format!("не удалось закрыть Discord для смены ветки: {e}"))?;
-
-        match crate::discord_droute::apply(resources, relay_port, data, branch) {
-            Ok(msg) => {
-                if let Err(e) = crate::discord_droute::launch_branch(branch, &running_paths) {
-                    // Выбранный клиент может отсутствовать. В этом случае
-                    // apply уже снял прежнюю ветку; выбранный вариант
-                    // сохраняем и не откатываемся обратно. Запустить нечего.
-                    if !crate::discord_droute::branch_available(branch) {
-                        return Ok(format!(
-                            "{relay}; {msg}. ShelbyThrone закрыл прежний Discord и снял его droute. Выбор ветки сохранён; после установки клиента переключите ветку или перезапустите ShelbyThrone."
-                        ));
-                    }
-                    // Интеграция уже новая, но запустить её не удалось. Возвращаем
-                    // прежнюю ветку и снова открываем её, чтобы пользователь не
-                    // остался без Discord.
-                    let rollback = crate::discord_droute::apply(resources, relay_port, data, old_branch);
-                    if rollback.is_ok() {
-                        let _ = self.set_discord_branch_setting(old_branch);
-                    }
-                    let _ = crate::discord_droute::launch_branch(old_branch, &running_paths);
-                    return Err(format!(
-                        "droute применён, но Discord не запустился: {e}.{}",
-                        if rollback.is_ok() { " Прежняя ветка восстановлена." } else { "" }
-                    ));
-                }
-                Ok(format!(
-                    "{relay}; {msg}; Discord перезапущен — {}",
-                    branch.title()
-                ))
-            }
-            Err(e) => {
-                let rollback = crate::discord_droute::apply(resources, relay_port, data, old_branch);
-                if rollback.is_ok() {
-                    let _ = self.set_discord_branch_setting(old_branch);
-                }
-                let relaunch = crate::discord_droute::launch_branch(old_branch, &running_paths);
-                let restore = match (rollback, relaunch) {
-                    (Ok(_), Ok(())) => " Прежняя ветка и Discord восстановлены.",
-                    (Ok(_), Err(_)) => " Прежняя ветка восстановлена, но Discord не запустился автоматически.",
-                    _ => "",
-                };
-                Err(format!("не удалось применить {}: {e}.{restore}", branch.title()))
-            }
-        }
     }
 
     /// Перечитать версии ядер/droute после обновления. Остальные места читают
@@ -863,7 +821,6 @@ impl AppState {
         op_lock: Mutex::new(()),
         discord_lock: Mutex::new(()),
         shutdown_started: AtomicBool::new(false),
-        discord_switching: AtomicBool::new(false),
         rule_sets_cache: Mutex::new((u64::MAX, Vec::new())),
     });
         {
@@ -1653,7 +1610,7 @@ impl AppState {
                 // вернуть ярлыки, удалить настройки и погасить SOCKS-помощник.
                 // Открытый Discord закрывается только на время восстановления
                 // и затем запускается снова уже без прокси-обвязки.
-                match self.restore_discord_stock_blocking(true) {
+                match self.restore_discord_stock_blocking(true, false) {
                     Ok(msg) => self.log("info", &format!("Discord при выходе: {msg}")),
                     Err(e) => self.log(
                         "error",
@@ -2450,7 +2407,12 @@ impl AppState {
             }
         }
         self.log("info", "Настройки сохранены");
-        if prev_discord_helper || new_settings.discord_helper {
+        if prev_discord_helper != new_settings.discord_helper {
+            let applied = self.apply_discord_helper_after_toggle_blocking();
+            if let Err(e) = applied {
+                self.log("warn", &format!("Помощник Discord: {e}"));
+            }
+        } else if prev_discord_helper || new_settings.discord_helper {
             if let Err(e) = self.apply_discord_helper_blocking() {
                 self.log("warn", &format!("Помощник Discord: {e}"));
             }

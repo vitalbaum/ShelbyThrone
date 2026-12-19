@@ -21,7 +21,7 @@ fn base_view(theme: &str) -> View {
     let mut v = View::default();
     v.appearance = theme.into();
     v.page = "home".into();
-    v.version = "1.1.4".into();
+    v.version = "1.1.6".into();
     v.is_connected = true;
     v.phase = "running".into();
     v.secure_label = "ЗАЩИЩЕНО".into();
@@ -62,7 +62,7 @@ fn base_view(theme: &str) -> View {
     v.discord_branch = "phoenix".into();
     v.discord_electron_detected = true;
     v.discord_phoenix_detected = true;
-    v.discord_clients = "Активен: Phoenix / Sunbird".into();
+    v.discord_clients = "Найдено: Discord · Discord Phoenix (Sunbird) · Discord Phoenix".into();
     v.discord_status_title = "droute активен".into();
     v.discord_status_detail = "Голос, видео и демонстрация экрана идут через VPN.".into();
     v.update_badge = "Обновления".into();
@@ -72,10 +72,10 @@ fn base_view(theme: &str) -> View {
     v.auto_switch = true;
     v.auto_connect = false;
     v.save_state = "".into();
-    v.app_version = "1.1.4".into();
-    v.app_latest = "1.1.4".into();
+    v.app_version = "1.1.6".into();
+    v.app_latest = "1.1.6".into();
     v.app_checked = true;
-    v.app_status = "Установлена 1.1.4 · актуальная версия".into();
+    v.app_status = "Установлена 1.1.6 · актуальная версия".into();
     v
 }
 
@@ -513,12 +513,11 @@ fn main() {
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "settings.png");
 
-    // Оба Discord установлены, но в строке состояния должна быть только
-    // активная ветка.
+    // Все найденные клиенты показываются одновременно, без выбора ветки.
     let mut view = base_view("black");
     view.page = "home".into();
     view.discord_branch = "electron".into();
-    view.discord_clients = "Активен: Electron (обычный)".into();
+    view.discord_clients = "Найдено: Discord · Discord Phoenix (Sunbird) · Discord Phoenix".into();
     data.set_view(view.clone());
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "home-discord-electron.png");
@@ -539,7 +538,7 @@ fn main() {
     view.app_checking = false;
     view.update_count = 1;
     view.app_size = "62,4 МБ".into();
-    view.app_notes = "• В приложениях появился диспетчер задач: отмечайте уже запущенные программы без ручного ввода имён.\n• Steam Workshop и Cloudflare базовый — в блоке «Списки от ShelbyThrone», остальные наборы — в «Публичных списках».\n• Автопереключение на резервный сервер и возврат на основной после его восстановления.\n• TUN сам запрашивает права администратора и продолжает подключение после перезапуска.\n• Discord Stable, PTB, Canary и Phoenix/Sunbird работают через VPN отдельным переключателем.\n• Исправлены пинг и счётчики трафика, проверка обновлений больше не падает с HTTP 403. Добавлена чёрная тема.".into();
+    view.app_notes = "• В приложениях появился диспетчер задач: отмечайте уже запущенные программы без ручного ввода имён.\n• Steam Workshop и Cloudflare базовый — в блоке «Списки от ShelbyThrone», остальные наборы — в «Публичных списках».\n• Автопереключение на резервный сервер и возврат на основной после его восстановления.\n• TUN сам запрашивает права администратора и продолжает подключение после перезапуска.\n• Discord Electron, Phoenix и Sunbird учитываются одновременно, без выбора ветки.\n• Исправлены пинг и счётчики трафика, проверка обновлений больше не падает с HTTP 403. Добавлена чёрная тема.".into();
     if let Ok(notes) = std::env::var("ST_UI_NOTES") {
         view.app_notes = notes.into();
     }

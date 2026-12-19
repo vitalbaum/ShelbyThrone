@@ -5,6 +5,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Backup,
     [string]$Launcher = '',
+    [string]$WrapLauncher = '',
+    [string]$LauncherArguments = '',
+    [int]$IncludeRootLauncher = 1,
+    [int]$MatchSunbird = 0,
     [string]$SunbirdDir = '',
     [string]$PhoenixRoot = '',
     [string]$DrouteState = ''
@@ -123,6 +127,59 @@ if ($Mode -eq 'restore') {
             }
         }
     }
+    # Новый способ запуска Phoenix: обёртка выбирает конкретный корень перед
+    # стартом drun. Если резервный JSON потерялся, восстанавливаем оригинал по
+    # аргументам --launch-phoenix "<корень>" <sunbird>. Это только аварийный
+    # путь; обычно настройки ярлыка восстанавливаются из резервной копии выше.
+    if ($WrapLauncher -and (Test-Path -LiteralPath $WrapLauncher -PathType Leaf)) {
+        $wrapFull = [IO.Path]::GetFullPath($WrapLauncher)
+        $fallbackRoots = @(
+            [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory),
+            [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
+            [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+        foreach ($root in $fallbackRoots) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue)) {
+                try {
+                    $shortcut = $shell.CreateShortcut($file.FullName)
+                    $target = [string]$shortcut.TargetPath
+                    if (-not $target -or -not [string]::Equals([IO.Path]::GetFullPath($target), $wrapFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    $match = [regex]::Match([string]$shortcut.Arguments, '--launch-phoenix\s+"([^"]+)"\s+([01])')
+                    if (-not $match.Success) { continue }
+                    $phoenixRoot = $match.Groups[1].Value
+                    $useSunbird = $match.Groups[2].Value -eq '1'
+                    $replacement = ''
+                    if ($useSunbird -and $SunbirdDir) {
+                        $candidate = Join-Path $SunbirdDir 'sunbird.exe'
+                        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $replacement = $candidate }
+                    }
+                    if (-not $replacement -and (Test-Path -LiteralPath $phoenixRoot -PathType Directory)) {
+                        foreach ($dir in @(Get-ChildItem -LiteralPath $phoenixRoot -Directory -Filter 'phoenix-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+                            foreach ($exeName in @('Discord.exe', 'DiscordCanary.exe')) {
+                                $candidate = Join-Path $dir.FullName $exeName
+                                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $replacement = $candidate; break }
+                            }
+                            if ($replacement) { break }
+                        }
+                        if (-not $replacement) {
+                            foreach ($candidate in @((Join-Path $phoenixRoot 'app\Discord.exe'), (Join-Path $phoenixRoot 'Discord.exe'))) {
+                                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $replacement = $candidate; break }
+                            }
+                        }
+                    }
+                    if (-not $replacement) { continue }
+                    $shortcut.TargetPath = $replacement
+                    $shortcut.Arguments = ''
+                    $shortcut.WorkingDirectory = [IO.Path]::GetDirectoryName($replacement)
+                    $shortcut.IconLocation = $replacement + ',0'
+                    $shortcut.Save()
+                    $restored++
+                } catch {
+                    Write-Warning ("Could not repair wrapped Phoenix shortcut {0}: {1}" -f $file.FullName, $_.Exception.Message)
+                }
+            }
+        }
+    }
     Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue
     Write-Output ("restored={0}" -f $restored)
     exit 0
@@ -150,6 +207,10 @@ for ($i = 0; $i -lt $records.Count; $i++) {
 }
 
 $launcherFull = [IO.Path]::GetFullPath($Launcher)
+$wrapFull = ''
+if ($WrapLauncher -and (Test-Path -LiteralPath $WrapLauncher -PathType Leaf)) {
+    $wrapFull = [IO.Path]::GetFullPath($WrapLauncher)
+}
 $sunbirdRoot = ''
 if ($SunbirdDir) {
     $sunbirdRoot = [IO.Path]::GetFullPath($SunbirdDir).TrimEnd('\') + '\'
@@ -167,16 +228,29 @@ foreach ($file in $files) {
         $target = [string]$shortcut.TargetPath
         if ([string]::IsNullOrWhiteSpace($target)) { continue }
         if ([string]::Equals($target, $launcherFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($wrapFull -and [string]::Equals($target, $wrapFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
         # Служебные ярлыки вроде Sunbird «access gate only» передают свои
         # аргументы; не превращаем их в обычный запуск через drun.
         if (-not [string]::IsNullOrWhiteSpace([string]$shortcut.Arguments)) { continue }
 
         $targetFull = [IO.Path]::GetFullPath($target)
-        $isSunbird = $targetFull.EndsWith('\sunbird\sunbird.exe', [StringComparison]::OrdinalIgnoreCase)
+        $isSunbird = ($MatchSunbird -ne 0) -and $targetFull.EndsWith('\sunbird\sunbird.exe', [StringComparison]::OrdinalIgnoreCase)
         if (-not $isSunbird -and $sunbirdRoot) {
-            $isSunbird = $targetFull.StartsWith($sunbirdRoot, [StringComparison]::OrdinalIgnoreCase)
+            $isSunbird = ($MatchSunbird -ne 0) -and $targetFull.StartsWith($sunbirdRoot, [StringComparison]::OrdinalIgnoreCase)
         }
-        $isPhoenix = $isSunbird -or ($phoenixRootFull -and $targetFull.StartsWith($phoenixRootFull, [StringComparison]::OrdinalIgnoreCase))
+        $isPhoenixDirect = $false
+        if ($phoenixRootFull -and $targetFull.StartsWith($phoenixRootFull, [StringComparison]::OrdinalIgnoreCase)) {
+            if ($IncludeRootLauncher -ne 0) {
+                $isPhoenixDirect = $true
+            } else {
+                $relative = $targetFull.Substring($phoenixRootFull.Length)
+                # В смешанном корне (Discord\app-* и Discord\phoenix-*) обычный
+                # Discord.exe запускает Electron. Перенаправляем только ярлыки,
+                # которые прямо ведут в конкретную папку phoenix-*.
+                $isPhoenixDirect = [regex]::IsMatch($relative, '^phoenix-[^\\]+\\')
+            }
+        }
+        $isPhoenix = $isSunbird -or $isPhoenixDirect
         if (-not $isPhoenix) { continue }
 
         $key = $file
@@ -198,9 +272,15 @@ foreach ($file in $files) {
         if ([string]::IsNullOrWhiteSpace($icon) -or $icon.Trim() -eq ',0') {
             $shortcut.IconLocation = $target + ',0'
         }
-        $shortcut.TargetPath = $launcherFull
-        $shortcut.Arguments = ''
-        $shortcut.WorkingDirectory = [IO.Path]::GetDirectoryName($launcherFull)
+        $launchTarget = $launcherFull
+        $launchArguments = ''
+        if ($wrapFull) {
+            $launchTarget = $wrapFull
+            $launchArguments = $LauncherArguments
+        }
+        $shortcut.TargetPath = $launchTarget
+        $shortcut.Arguments = $launchArguments
+        $shortcut.WorkingDirectory = [IO.Path]::GetDirectoryName($launchTarget)
         $shortcut.Save()
         $redirected++
     } catch {

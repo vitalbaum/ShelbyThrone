@@ -1,10 +1,11 @@
-//! Встроенный помощник для голоса Discord.
+//! Встроенный помощник для голоса Discord и обёртка запуска Phoenix.
 //!
 //! Discord Electron (обычный Stable/PTB/Canary) загружает `DWrite.dll` из своей
 //! папки. Мы кладём туда force-proxy и настраиваем его на локальный SOCKS5
 //! `discord-helper.exe`. Помощник не использует TUN и не меняет системный прокси.
-//! Discord Phoenix (включая Sunbird) намеренно не затрагивается: для него нужен
-//! отдельный механизм, который появится после официального релиза Phoenix.
+//! Файлы Phoenix/Sunbird меняет `discord_droute`. Этот же exe в режиме
+//! `--launch-phoenix <каталог> <0|1>` выбирает нужный Phoenix-корень для drun
+//! перед запуском соответствующего ярлыка.
 
 use std::fs;
 use std::path::{Path, PathBuf};

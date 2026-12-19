@@ -3,7 +3,6 @@ import { ScrollView } from "std-widgets.slint";
 import {
     Card, SoftPanel, Icon, AppButton, ToggleSwitch, StatusBadge, Tag,
     SegmentButton, SettingsTab, KickerText, InputField, ToggleRow, ThinDivider, FieldLabel, HintText,
-    DiscordBranchToggle,
 } from "widgets.slint";
 
 export component OptionCard inherits Rectangle {
@@ -457,22 +456,7 @@ export component DiscordSettingsCard inherits Card {
             }
         }
         Rectangle { height: 14px; background: transparent; }
-        Text {
-            text: "Какой Discord подключать";
-            font-family: "Inter"; font-size: 11.5px; font-weight: 600; color: Theme.ink;
-        }
-        Text {
-            text: "Electron (обычный) и Phoenix / Sunbird — разные компоненты droute. Тумблер выбирает одну ветку; переключать его можно в любой момент, даже если вторая ветка сейчас не установлена.";
-            font-family: "Inter"; font-size: 10.5px; color: Theme.muted;
-            wrap: word-wrap; line-height-factor: 1.18;
-        }
-        Rectangle { height: 8px; background: transparent; }
-        DiscordBranchToggle {
-            phoenix: Data.view.discord-branch == "phoenix";
-            enabled: !Data.view.settings-busy;
-            changed(v) => { Actions.act("discord-branch", v ? "phoenix" : "electron"); }
-        }
-        Rectangle { height: 10px; background: transparent; }
+        Rectangle { height: 14px; background: transparent; }
         Rectangle {
             min-height: 56px;
             border-radius: 14px;
@@ -501,7 +485,7 @@ export component DiscordSettingsCard inherits Card {
             }
         }
         Rectangle { height: 13px; background: transparent; }
-        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. Тумблер ветки можно переключать в любой момент: ShelbyThrone закроет открытый Discord, применит droute выбранной ветки и запустит её снова. Если выбранный Discord не установлен, выбор сохранится; после его установки переключите ветку или перезапустите ShelbyThrone. При выходе из ShelbyThrone или выключении этого переключателя droute, его ярлыки, настройки и фоновый помощник полностью удаляются. Открытый Discord закроется на время очистки и снова откроется уже в обычном режиме."; }
+        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. ShelbyThrone сам учитывает обычный Electron, Discord Phoenix и Sunbird: выбирать ветку не нужно. При включении и выключении открытый Discord автоматически закрывается и снова открывается — уже с нужной интеграцией или полностью в обычном режиме. При выходе из ShelbyThrone все патчи, ярлыки, настройки и фоновый помощник droute удаляются."; }
     }
 }
 

@@ -42,46 +42,17 @@ fn ensure_discord_apply_when_closed(state: Arc<AppState>) {
                 if state.shutdown_started.load(Ordering::SeqCst) {
                     break;
                 }
-                if state.discord_switching.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(250));
-                    continue;
-                }
-                if shelbythrone_lib::discord_droute::discord_running() {
-                    if !settings.discord_helper {
-                        if shelbythrone_lib::discord_droute::any_integration_installed(
-                            &state.data_dir,
-                        ) {
-                            std::thread::sleep(Duration::from_secs(3));
-                            continue;
-                        }
+                if settings.discord_helper {
+                    if shelbythrone_lib::discord_droute::pending_clients().is_empty() {
                         break;
                     }
-                    let selected_available =
-                        shelbythrone_lib::discord_droute::branch_available(settings.discord_branch);
-                    let pending = shelbythrone_lib::discord_droute::pending_clients(
-                        settings.discord_branch,
-                    );
-                    let other = shelbythrone_lib::discord_droute::other_branch_installed(
-                        settings.discord_branch,
-                        &state.data_dir,
-                    );
-                    let stale = !selected_available
-                        && shelbythrone_lib::discord_droute::any_integration_installed(
-                            &state.data_dir,
-                        );
-                    if pending.is_empty() && !other && !stale {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_secs(3));
-                    continue;
-                }
-                if !settings.discord_helper
-                    && !shelbythrone_lib::discord_droute::any_integration_installed(
-                        &state.data_dir,
-                    )
-                {
+                } else if !shelbythrone_lib::discord_droute::any_integration_installed(
+                    &state.data_dir,
+                ) {
                     break;
                 }
+                // apply сам закроет открытый Discord и откроет его снова:
+                // с droute при включении или полностью в стоке при выключении.
                 match state.apply_discord_helper_blocking() {
                     Ok(msg) => state.log("info", &format!("Discord / droute: {msg}")),
                     Err(e) => state.log("warn", &format!("Discord / droute: {e}")),
@@ -149,7 +120,6 @@ enum BgMsg {
     },
     AppStaged(Result<StagedAppUpdate, String>),
     SettingsSaved(Result<(), String>),
-    DiscordSwitched(Result<String, String>),
     Logs(Result<Vec<String>, String>),
     Backup {
         result: Result<String, String>,
@@ -193,7 +163,6 @@ struct Controller {
 
     settings_draft: Option<Settings>,
     settings_busy: bool,
-    discord_switching: bool,
     settings_error: Option<String>,
     saved_until: Option<Instant>,
     connect_busy: bool,
@@ -302,7 +271,6 @@ impl Controller {
             dialog: opts.dialog.clone().unwrap_or_default(),
             settings_draft: None,
             settings_busy: false,
-            discord_switching: false,
             settings_error: None,
             saved_until: None,
             connect_busy: false,
@@ -483,42 +451,6 @@ impl Controller {
                 let result = state.update_settings(target);
                 let _ = tx.send(BgMsg::SettingsSaved(result));
             });
-    }
-
-    fn switch_discord_branch(&mut self, arg: &str) {
-        if self.settings_busy {
-            return;
-        }
-        let branch = match arg {
-            "electron" => DiscordBranch::Electron,
-            "phoenix" => DiscordBranch::Phoenix,
-            _ => return,
-        };
-        let mut next = self.current_settings();
-        next.discord_branch = branch;
-        if let Err(e) = next.validate() {
-            self.settings_error = Some(e.clone());
-            self.toast("warn", "Проверьте настройки", e);
-            return;
-        }
-        self.settings_draft = None;
-        self.settings_error = None;
-        self.saved_until = None;
-        self.settings_busy = true;
-        self.discord_switching = true;
-        let state = self.state.clone();
-        let tx = self.tx.clone();
-        if let Err(e) = std::thread::Builder::new()
-            .name("shelby-discord-branch".into())
-            .spawn(move || {
-                let result = state.switch_discord_branch_blocking(next);
-                let _ = tx.send(BgMsg::DiscordSwitched(result));
-            })
-        {
-            self.settings_busy = false;
-            self.discord_switching = false;
-            self.toast("error", "Не удалось переключить Discord", e.to_string());
-        }
     }
 
     fn handle_bg(&mut self, msg: BgMsg) {
@@ -838,27 +770,6 @@ impl Controller {
                         self.saved_until = None;
                         self.refresh_snapshot();
                         self.toast("error", "Не удалось сохранить настройки", short(&e, 260));
-                    }
-                }
-            }
-            BgMsg::DiscordSwitched(result) => {
-                self.settings_busy = false;
-                self.discord_switching = false;
-                self.refresh_snapshot();
-                match result {
-                    Ok(msg) => {
-                        self.settings_draft = None;
-                        self.settings_error = None;
-                        self.saved_until = Some(Instant::now() + Duration::from_millis(2200));
-                        self.saved_seq += 1;
-                        self.toast("ok", "Discord: выбор сохранён", short(&msg, 260));
-                    }
-                    Err(e) => {
-                        self.settings_draft = None;
-                        self.settings_error = Some(e.clone());
-                        self.saved_until = None;
-                        self.refresh_snapshot();
-                        self.toast("error", "Не удалось переключить Discord", short(&e, 300));
                     }
                 }
             }
@@ -1247,111 +1158,56 @@ impl Controller {
         let phoenix_detected = clients
             .iter()
             .any(|c| c.kind == shelbythrone_lib::discord_droute::ClientKind::Phoenix);
-        let selected_branch = settings.discord_branch;
-        let selected_detected = match selected_branch {
-            DiscordBranch::Electron => electron_detected,
-            DiscordBranch::Phoenix => phoenix_detected,
-        };
-        let missing_resources = match selected_branch {
-            DiscordBranch::Electron => !snap.cores.droute_electron.available,
-            DiscordBranch::Phoenix => !snap.cores.droute_phoenix.available,
-        };
-        let pending = shelbythrone_lib::discord_droute::pending_clients(selected_branch);
-        let any_installed =
-            shelbythrone_lib::discord_droute::any_integration_installed(std::path::Path::new(
-                &snap.data_dir,
-            ));
-        let other_installed = shelbythrone_lib::discord_droute::other_branch_installed(
-            selected_branch,
-            std::path::Path::new(&snap.data_dir),
-        );
-        let branch_name = match selected_branch {
-            DiscordBranch::Electron => "Discord Electron (обычный)",
-            DiscordBranch::Phoenix => "Discord Phoenix / Sunbird",
-        };
-        let branch_title = selected_branch.title();
-        let cleanup_pending = other_installed || (!selected_detected && any_installed);
+        let missing_resources = (electron_detected && !snap.cores.droute_electron.available)
+            || (phoenix_detected && !snap.cores.droute_phoenix.available);
+        let pending = shelbythrone_lib::discord_droute::pending_clients();
         let discord_version = if electron_detected {
             electron_version.clone()
         } else {
             phoenix_version.clone()
         };
-        let (discord_status_title, discord_status_detail) = if self.discord_switching && settings.discord_helper {
-            (
-                "Применяю ветку Discord…".to_string(),
-                "Закрываю открытый клиент (если нужно), применяю droute выбранной ветки и запускаю нужный Discord.".to_string(),
-            )
-        } else if !settings.discord_helper {
+        let (discord_status_title, discord_status_detail) = if !settings.discord_helper {
             (
                 "Discord через VPN выключен".to_string(),
-                "Discord подчиняется общим правилам маршрутизации и выбранным спискам.".to_string(),
+                "Discord работает без патчей и подчиняется общим правилам маршрутизации.".to_string(),
             )
         } else if clients.is_empty() {
             (
                 "Discord не найден".to_string(),
-                "Установите обычный Discord (Electron) или Phoenix / Sunbird и перезапустите ShelbyThrone.".to_string(),
-            )
-        } else if !selected_detected && cleanup_pending {
-            (
-                format!("{branch_title} не найден"),
-                format!(
-                    "Выбран {branch_title}, но прежний droute ещё подключён. Закройте Discord или перезапустите ShelbyThrone — приложение снова применит выбранную ветку. Установлены: {client_names}."
-                ),
-            )
-        } else if !selected_detected {
-            (
-                format!("{branch_title} не найден"),
-                format!(
-                    "Выбран {branch_title}. Установите этот Discord, затем переключите тумблер ветки или перезапустите ShelbyThrone. Сейчас установлены: {client_names}."
-                ),
+                "Установите Discord Electron, Phoenix или Sunbird и перезапустите ShelbyThrone.".to_string(),
             )
         } else if missing_resources {
             (
                 "droute не найден".to_string(),
                 "Откройте вкладку «Обновления» и обновите droute.".to_string(),
             )
-        } else if pending.is_empty() && !cleanup_pending {
-            (
-                "droute активен".to_string(),
-                format!("{branch_name} подключён: голос, видео и демонстрация экрана идут через VPN."),
-            )
         } else if pending.is_empty() {
             (
-                "Выбор ветки ещё не применён".to_string(),
+                "droute активен".to_string(),
+                "Голос, видео и демонстрация экрана всех найденных клиентов идут через VPN.".to_string(),
+            )
+        } else if shelbythrone_lib::discord_droute::discord_running() {
+            (
+                "Применяю droute…".to_string(),
                 format!(
-                    "Выбран {branch_title}, но прежний droute ещё подключён. Закройте Discord или перезапустите ShelbyThrone — приложение применит выбранную ветку."
+                    "ShelbyThrone закроет и снова откроет Discord, чтобы применить интеграцию. Ожидают: {}.",
+                    pending.join(", ")
                 ),
             )
         } else {
-            let pending_detail = if shelbythrone_lib::discord_droute::discord_running() {
-                format!(
-                    "Выбран {branch_title}. Закройте Discord — ShelbyThrone сам применит droute выбранной ветки."
-                )
-            } else {
-                format!(
-                    "Выбран {branch_title}. Перезапустите ShelbyThrone — приложение повторит установку droute."
-                )
-            };
             (
                 "droute готов к запуску".to_string(),
-                pending_detail,
+                format!(
+                    "Откройте Discord — интеграция применится автоматически. Ожидают: {}.",
+                    pending.join(", ")
+                ),
             )
         };
-        // В строке состояния показываем только выбранную ветку. Даже если
-        // установлены оба Discord, список найденных клиентов здесь не нужен:
-        // пользователь должен видеть, какая ветка активна сейчас.
-        let discord_active = settings.discord_helper
-            && !self.discord_switching
-            && selected_detected
-            && !missing_resources
-            && pending.is_empty()
-            && !cleanup_pending;
-        let discord_clients = discord_branch_summary(
-            discord_active,
-            self.discord_switching,
-            !clients.is_empty(),
-            selected_branch,
-        );
+        let discord_clients = if clients.is_empty() {
+            "Discord не найден".to_string()
+        } else {
+            format!("Найдено: {client_names}")
+        };
 
         let app_state = self.update_states.get(&ComponentId::App);
         let app_info = app_state.and_then(|s| s.info.as_ref());
@@ -1970,7 +1826,6 @@ impl Controller {
                 s.discord_helper = arg == "true";
                 self.apply_settings_edit(s);
             }
-            "discord-branch" => self.switch_discord_branch(arg),
             "domain-kind" => {
                 self.domain_kind = next_domain_kind(self.domain_kind);
             }
@@ -2727,8 +2582,8 @@ impl Controller {
                     &format!("Обновление {} подготовлено: перезапуск для установки", stage.version),
                 );
                 // Установщик заменит resources (включая exe помощника), поэтому
-                // здесь его останавливаем. Обычный выход, наоборот, оставляет
-                // помощник для уже пропатченного droute Discord.
+                // здесь его останавливаем. Обычный выход снимает интеграцию и
+                // возвращает Discord в стоковое состояние.
                 self.state.shutdown_for_update();
                 self.quit_started = true;
                 self.tray_state = None;
