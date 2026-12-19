@@ -118,15 +118,6 @@ fn proxy_txt(port: u16) -> String {
     format!("SOCKS5_PROXY_ADDRESS=127.0.0.1\nSOCKS5_PROXY_PORT={port}\n")
 }
 
-/// Нужно ли поднимать локальный SOCKS-помощник. Пока droute внедрён в
-/// Discord, помощник обязан существовать независимо от тумблера и от того,
-/// открыто ли окно ShelbyThrone: иначе Weave получит `connection refused`
-/// на 127.0.0.1:20810. При выключенном VPN помощник сам пускает трафик
-/// напрямую, поэтому дружит с роутерным VPN и другими способами выхода.
-pub fn helper_required(setting_enabled: bool, droute_installed: bool) -> bool {
-    setting_enabled || droute_installed
-}
-
 /// Установить/обновить force-proxy и proxy.txt в папки обычного Discord.
 pub fn install(settings: &Settings) -> InstallReport {
     let port = ports(settings).0;
@@ -236,7 +227,20 @@ fn process_is_our_helper(pid: u32, resources_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Остановить фоновый SOCKS-помощник по PID-файлу.
+fn helper_processes(resources_dir: &Path) -> Vec<u32> {
+    let expected = expected_helper_path(resources_dir);
+    crate::win::process_ids_named("discord-helper.exe")
+        .into_iter()
+        .filter(|pid| *pid != std::process::id())
+        .filter(|pid| {
+            crate::win::process_path(*pid)
+                .map(|p| normalized_process_path(&p) == expected)
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// Остановить фоновый SOCKS-помощник по PID-файлу и дождаться его выхода.
 pub fn stop_helper(data_dir: &Path, resources_dir: &Path) {
     if let Some(pid) = helper_pid(data_dir) {
         if process_is_our_helper(pid, resources_dir) {
@@ -245,18 +249,23 @@ pub fn stop_helper(data_dir: &Path, resources_dir: &Path) {
     }
     // PID-файл мог быть уже удалён. Добиваем только процесс, запущенный из
     // ресурсов именно этого экземпляра ShelbyThrone (не из соседней копии).
-    let expected = expected_helper_path(resources_dir);
-    for pid in crate::win::process_ids_named("discord-helper.exe") {
-        if pid != std::process::id()
-            && crate::win::process_path(pid)
-                .map(|p| normalized_process_path(&p) == expected)
-                .unwrap_or(false)
-        {
-            let _ = crate::win::terminate_pid(pid);
-        }
+    for pid in helper_processes(resources_dir) {
+        let _ = crate::win::terminate_pid(pid);
+    }
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    while !helper_processes(resources_dir).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(30));
     }
     let _ = fs::remove_file(pid_path(data_dir));
     let _ = fs::remove_file(args_path(data_dir));
+}
+
+/// Убрать старый автозапуск фонового помощника ShelbyThrone 1.1.4.
+/// Начиная с 1.1.5 помощник живёт только пока открыт сам ShelbyThrone.
+pub fn clear_autostart() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Не удалось определить путь ShelbyThrone: {e}"))?;
+    crate::autostart::discord_helper_autostart(false, &exe)
 }
 
 /// Убрать помощники, оставшиеся от аварийно завершившейся копии приложения.
@@ -360,32 +369,36 @@ pub fn cleanup_legacy() -> usize {
 /// Запустить локальный SOCKS-шлюз, через который droute отправляет Discord.
 /// Сами файлы Discord теперь меняет только droute (см. `discord_droute`).
 pub fn ensure(settings: &Settings, data_dir: &Path, resources_dir: &Path) -> Result<String, String> {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = crate::autostart::discord_helper_autostart(true, &exe);
-    }
     ensure_helper_process(settings, data_dir, resources_dir)?;
     let msg = "SOCKS-шлюз для droute запущен".to_string();
     self::log(data_dir, &msg);
     Ok(msg)
 }
 
-/// Выключить локальный SOCKS-шлюз и убрать старые файлы force-proxy.
-pub fn disable(data_dir: &Path, _resources_dir: &Path) -> String {
-    stop_helper(data_dir, _resources_dir);
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = crate::autostart::discord_helper_autostart(false, &exe);
+/// Полностью убрать локальный SOCKS-шлюз, его автозапуск и старые файлы force-proxy.
+pub fn disable(data_dir: &Path, resources_dir: &Path) -> Result<String, String> {
+    stop_helper(data_dir, resources_dir);
+    let mut errors = Vec::new();
+    if let Err(e) = clear_autostart() {
+        errors.push(e);
+    }
+    if !helper_processes(resources_dir).is_empty() {
+        errors.push("фоновый SOCKS-помощник Discord всё ещё запущен".to_string());
     }
     let report = uninstall();
-    let mut parts = vec![format!("старые файлы Discord: очищено папок {}", report.installed)];
-    if !report.errors.is_empty() {
-        parts.push(format!(
-            "не удалось удалить (закройте Discord): {}",
-            report.errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
-        ));
-    }
+    errors.extend(report.errors);
+    let parts = vec![format!("старые файлы Discord: очищено папок {}", report.installed)];
     let msg = parts.join("; ");
     self::log(data_dir, &msg);
-    msg
+    if errors.is_empty() {
+        Ok(msg)
+    } else {
+        Err(format!(
+            "{}; {}",
+            msg,
+            util::truncate_chars(&errors.join("; "), 700)
+        ))
+    }
 }
 
 fn log(data_dir: &Path, msg: &str) {
@@ -407,16 +420,4 @@ mod tests {
         assert_eq!(vpn, helper + 1);
     }
 
-    #[test]
-    fn helper_stays_required_while_droute_is_installed() {
-        // Тумблер выключен, но droute ещё не снят (например, Discord был
-        // открыт при выключении): помощник должен работать, иначе Discord
-        // останется с прокси на закрытый порт.
-        assert!(helper_required(false, true));
-        // Обычный включённый режим.
-        assert!(helper_required(true, true));
-        assert!(helper_required(true, false));
-        // Интеграции нет — держать фоновый порт незачем.
-        assert!(!helper_required(false, false));
-    }
 }

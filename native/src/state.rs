@@ -160,6 +160,10 @@ pub struct AppState {
     pub version: String,
     pub inner: Mutex<Inner>,
     pub op_lock: Mutex<()>,
+    /// Сериализует установку/снятие Discord-интеграции с выходом из приложения.
+    /// Без этого фоновый наблюдатель мог успеть поставить droute уже после
+    /// того, как выход начал возвращать Discord в исходное состояние.
+    pub discord_lock: Mutex<()>,
     /// Выход может быть запрошен одновременно крестиком, треем и `run()`.
     /// Тяжёлую остановку выполняем ровно один раз.
     pub shutdown_started: AtomicBool,
@@ -449,12 +453,25 @@ fn public_ip(ip: &std::net::IpAddr) -> bool {
 // AppState
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownMode {
+    /// Пользователь закрыл ShelbyThrone: Discord возвращается в сток.
+    Exit,
+    /// Внутренний перезапуск того же приложения: droute остаётся на месте.
+    Restart,
+    /// Подмена exe/resources установщиком: помощник нужно остановить.
+    Update,
+}
+
 impl AppState {
     pub fn lock_inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn lock_op(&self) -> MutexGuard<'_, ()> {
         self.op_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn lock_discord(&self) -> MutexGuard<'_, ()> {
+        self.discord_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn log(&self, level: &str, message: &str) {
@@ -468,6 +485,10 @@ impl AppState {
     /// Применить настройку встроенного помощника Discord: поставить/обновить DLL и
     /// фоновый SOCKS или полностью выключить его.
     pub fn apply_discord_helper_blocking(&self) -> Result<String, String> {
+        let _discord = self.lock_discord();
+        if self.shutdown_started.load(Ordering::SeqCst) {
+            return Err("ShelbyThrone уже завершает работу — Discord не изменяется".to_string());
+        }
         let settings = self.current_settings();
         if settings.discord_helper {
             let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
@@ -482,32 +503,93 @@ impl AppState {
             self.log("info", &format!("Discord / droute: {msg}"));
             Ok(msg)
         } else {
-            // Если Discord открыт, снимать droute сейчас нельзя: ярлык/модуль
-            // продолжит указывать на SOCKS-шлюз. Откладываем очистку до
-            // следующего запуска (App::new всегда вызывает этот метод), а шлюз
-            // пока оставляем живым.
-            if crate::discord_droute::discord_running() {
-                let msg = "Discord запущен — droute и SOCKS-шлюз будут убраны при следующем запуске после закрытия Discord".to_string();
-                self.log("warn", &format!("Discord / droute: {msg}"));
-                return Ok(msg);
-            }
-            let droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
-            if crate::discord_droute::any_integration_installed(&self.data_dir) {
-                // Снять патч не удалось (например, файл ещё занят). Нельзя
-                // останавливать помощник: иначе Discord снова останется с
-                // прокси на закрытый локальный порт.
-                let _ = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir);
-                let msg = format!(
-                    "{droute}; droute снять не удалось — SOCKS-помощник оставлен, чтобы Discord не потерял связь"
-                );
-                self.log("warn", &format!("Discord / droute: {msg}"));
-                return Err(msg);
-            }
-            let relay = crate::discord_helper::disable(&self.data_dir, &self.resources_dir);
-            let msg = format!("{droute}; {relay}");
+            let msg = self.restore_discord_stock_blocking(true)?;
             self.log("info", &format!("Discord / droute: {msg}"));
             Ok(msg)
         }
+    }
+
+    /// Вернуть Discord в исходное состояние: закрыть его, если он открыт,
+    /// снять droute вместе с ярлыками, реестром и служебными файлами, погасить
+    /// SOCKS-помощник и убрать его автозапуск. Если Discord был открыт,
+    /// после успешной очистки запускаем те же клиенты уже без обходов.
+    fn restore_discord_stock_blocking(&self, relaunch: bool) -> Result<String, String> {
+        let mut notes: Vec<String> = Vec::new();
+        let running = crate::discord_droute::running_client_paths();
+        let droute_installed = crate::discord_droute::any_integration_installed(&self.data_dir);
+        let mut closed = false;
+        if droute_installed && crate::discord_droute::discord_running() {
+            crate::discord_droute::close_discord_blocking().map_err(|e| {
+                format!("Не удалось закрыть Discord для восстановления исходного состояния: {e}")
+            })?;
+            closed = true;
+            notes.push("Discord закрыт на время очистки".to_string());
+        }
+
+        let mut droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
+        let mut remaining = crate::discord_droute::droute_artifacts_remaining(&self.data_dir);
+        // После завершения процессов Windows иногда держит файл ещё несколько
+        // сотен миллисекунд. Несколько повторов делают выход предсказуемым.
+        for _ in 0..4 {
+            if remaining.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
+            remaining = crate::discord_droute::droute_artifacts_remaining(&self.data_dir);
+        }
+        notes.push(droute);
+
+        if !remaining.is_empty() {
+            // Не оставляем пропатченный Discord без локального шлюза. Это
+            // аварийная ветка: в норме после закрытия клиента файлы свободны.
+            let _ = crate::discord_helper::ensure(
+                &self.current_settings(),
+                &self.data_dir,
+                &self.resources_dir,
+            );
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = crate::autostart::discord_helper_autostart(true, &exe);
+            }
+            return Err(format!(
+                "не всё наследие droute удалось убрать: {}",
+                remaining.join(", ")
+            ));
+        }
+
+        let helper = crate::discord_helper::disable(&self.data_dir, &self.resources_dir);
+        let mut helper_ok = true;
+        match helper {
+            Ok(msg) => notes.push(msg),
+            Err(e) => {
+                helper_ok = false;
+                notes.push(e);
+            }
+        }
+
+        let relaunched = if relaunch && closed && !running.is_empty() && helper_ok {
+            match crate::discord_droute::relaunch_stock(&running) {
+                Ok(0) => None,
+                Ok(n) => {
+                    notes.push(format!("Discord снова открыт в обычном режиме ({n})"));
+                    Some(Ok(()))
+                }
+                Err(e) => Some(Err(format!(
+                    "Discord очищен, но не запустился автоматически: {e}"
+                ))),
+            }
+        } else {
+            None
+        };
+
+        let msg = notes.join("; ");
+        if !helper_ok {
+            return Err(msg);
+        }
+        if let Some(Err(e)) = relaunched {
+            return Err(format!("{msg}; {e}"));
+        }
+        Ok(msg)
     }
 
     fn set_discord_branch_setting(&self, branch: DiscordBranch) -> Result<(), String> {
@@ -779,6 +861,7 @@ impl AppState {
             version: paths::APP_VERSION.to_string(),
         inner: Mutex::new(inner),
         op_lock: Mutex::new(()),
+        discord_lock: Mutex::new(()),
         shutdown_started: AtomicBool::new(false),
         discord_switching: AtomicBool::new(false),
         rule_sets_cache: Mutex::new((u64::MAX, Vec::new())),
@@ -822,14 +905,7 @@ impl AppState {
                 .filter(|pid| *pid != std::process::id())
                 .count();
             if other_instances == 0 {
-                let mut protect = vec![std::process::id()];
-                // Фоновый SOCKS-помощник Discord — не «осиротевшее ядро»: его
-                // переиспользует новый запуск приложения.
-                if let Ok(txt) = std::fs::read_to_string(data_dir.join("discord-helper.pid")) {
-                    if let Ok(pid) = txt.trim().parse::<u32>() {
-                        protect.push(pid);
-                    }
-                }
+                let protect = vec![std::process::id()];
                 let killed = crate::win::kill_owned_core_processes(&state.cores_dir(), &protect);
                 if !killed.is_empty() {
                     util::app_log(
@@ -838,24 +914,16 @@ impl AppState {
                         &format!("Убраны осиротевшие ядра прошлого запуска: {}", killed.join(", ")),
                     );
                 }
-                // SOCKS-помощник Discord — самостоятельный фоновый процесс:
-                // пока установлен droute, он должен переживать выход и
-                // перезапуск ShelbyThrone. Его нельзя считать осиротевшим:
-                // иначе Discord останется с патчем, указывающим на закрытый
-                // локальный порт. Если droute снят, помощник нам не нужен.
-                let keep_helper = crate::discord_helper::helper_required(
-                    state.current_settings().discord_helper,
-                    crate::discord_droute::any_integration_installed(&data_dir),
-                );
-                if !keep_helper {
-                    let killed_helpers = crate::discord_helper::kill_orphan_helpers();
-                    if killed_helpers > 0 {
-                        util::app_log(
-                            &data_dir,
-                            "warn",
-                            &format!("Убраны фоновые помощники Discord прошлого запуска: {killed_helpers}"),
-                        );
-                    }
+                // Помощник Discord не должен переживать ни выход, ни аварийное
+                // завершение ShelbyThrone. Оставшийся от прошлой копии процесс
+                // останавливаем; текущая копия при необходимости поднимет свой.
+                let killed_helpers = crate::discord_helper::kill_orphan_helpers();
+                if killed_helpers > 0 {
+                    util::app_log(
+                        &data_dir,
+                        "warn",
+                        &format!("Убраны фоновые помощники Discord прошлого запуска: {killed_helpers}"),
+                    );
                 }
                 if is_admin {
                     let removed = crate::win::remove_stale_tun_adapters();
@@ -873,6 +941,11 @@ impl AppState {
             let enabled = state.current_settings().launch_at_login;
             if let Err(e) = crate::autostart::apply(enabled, &exe) {
                 util::app_log(&data_dir, "warn", &format!("Автозапуск: {e}"));
+            }
+            // Версии до 1.1.5 оставляли помощник в автозапуске. Эта запись
+            // больше не нужна: убираем её даже при включённом «Discord через VPN».
+            if let Err(e) = crate::discord_helper::clear_autostart() {
+                util::app_log(&data_dir, "warn", &format!("Автозапуск помощника Discord: {e}"));
             }
         }
         Ok(state)
@@ -1558,39 +1631,35 @@ impl AppState {
         res
     }
 
-    fn shutdown_inner(&self, for_update: bool) {
+    fn shutdown_inner(&self, mode: ShutdownMode) {
         if self.shutdown_started.swap(true, Ordering::SeqCst) {
             return;
         }
         let _op = self.lock_op();
         let _ = self.stop_core_locked(true);
-        if for_update {
-            // Установщик обновления заменяет resources вместе с exe помощника,
-            // поэтому на время обновления его нужно остановить. Новая версия
-            // ShelbyThrone при запуске снова поднимет помощник.
-            crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
-        } else {
-            let settings = self.current_settings();
-            let droute_installed =
-                crate::discord_droute::any_integration_installed(&self.data_dir);
-            if crate::discord_helper::helper_required(settings.discord_helper, droute_installed) {
-                // Выход из GUI не должен ломать Discord: droute уже внедрён в
-                // клиент и смотрит на 127.0.0.1:20810. Оставляем помощник живым
-                // и при выключенном ядре он пускает трафик напрямую — через
-                // роутерный VPN или обычное подключение. Помощник также
-                // автозапустится при следующем входе в Windows.
-                match crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir) {
-                    Ok(_) => self.log(
-                        "info",
-                        "SOCKS-помощник Discord оставлен работать после выхода (без VPN он пускает трафик напрямую)",
-                    ),
+        let _discord = self.lock_discord();
+        match mode {
+            ShutdownMode::Update => {
+                // Установщик обновления заменяет resources вместе с exe помощника,
+                // поэтому на время обновления его нужно остановить. Новая версия
+                // ShelbyThrone при запуске снова поднимет помощник.
+                crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
+            }
+            ShutdownMode::Restart => {
+                // Перезапуск — не выход: новый экземпляр сразу подхватит droute.
+            }
+            ShutdownMode::Exit => {
+                // Выход из ShelbyThrone — полный сток Discord: снять droute,
+                // вернуть ярлыки, удалить настройки и погасить SOCKS-помощник.
+                // Открытый Discord закрывается только на время восстановления
+                // и затем запускается снова уже без прокси-обвязки.
+                match self.restore_discord_stock_blocking(true) {
+                    Ok(msg) => self.log("info", &format!("Discord при выходе: {msg}")),
                     Err(e) => self.log(
-                        "warn",
-                        &format!("Не удалось оставить SOCKS-помощник Discord: {e}"),
+                        "error",
+                        &format!("Не удалось полностью вернуть Discord в исходное состояние: {e}"),
                     ),
                 }
-            } else {
-                crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
             }
         }
         self.log("info", "ShelbyThrone завершает работу");
@@ -1598,12 +1667,17 @@ impl AppState {
 
     /// Полная остановка (выход из приложения).
     pub fn shutdown(&self) {
-        self.shutdown_inner(false);
+        self.shutdown_inner(ShutdownMode::Exit);
+    }
+
+    /// Остановка ядра перед внутренним перезапуском без снятия droute.
+    pub fn shutdown_for_restart(&self) {
+        self.shutdown_inner(ShutdownMode::Restart);
     }
 
     /// Остановка перед заменой exe/resources установщиком обновления.
     pub fn shutdown_for_update(&self) {
-        self.shutdown_inner(true);
+        self.shutdown_inner(ShutdownMode::Update);
     }
 
     // -----------------------------------------------------------------------

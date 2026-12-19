@@ -176,7 +176,9 @@ fn main() {
             rule_sets_revision: 0,
         }),
         op_lock: Mutex::new(()),
+        discord_lock: Mutex::new(()),
         shutdown_started: AtomicBool::new(false),
+        discord_switching: AtomicBool::new(false),
         rule_sets_cache: Mutex::new((u64::MAX, Vec::new())),
     });
     cleanup.state = Some(state.clone());

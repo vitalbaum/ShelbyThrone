@@ -511,9 +511,10 @@ fn remember_link(data_dir: &Path, link: &Path) {
     }
 }
 
-fn cleanup_links(data_dir: &Path) {
+fn cleanup_links(data_dir: &Path) -> Vec<String> {
     let path = links_path(data_dir);
-    let Ok(text) = fs::read_to_string(&path) else { return };
+    let Ok(text) = fs::read_to_string(&path) else { return Vec::new() };
+    let mut errors = Vec::new();
     for line in text.lines() {
         let link = Path::new(line.trim());
         if line.trim().is_empty() {
@@ -524,10 +525,17 @@ fn cleanup_links(data_dir: &Path) {
             .unwrap_or(false);
         if is_link {
             // remove_dir удаляет только саму ссылку/junction, не содержимое app.
-            let _ = fs::remove_dir(link);
+            if let Err(e) = fs::remove_dir(link) {
+                if fs::symlink_metadata(link).is_ok() {
+                    errors.push(format!("{}: {e}", link.display()));
+                }
+            }
         }
     }
-    let _ = fs::remove_file(path);
+    if errors.is_empty() {
+        let _ = fs::remove_file(path);
+    }
+    errors
 }
 
 fn normalized_version(exe: &Path) -> String {
@@ -754,6 +762,47 @@ fn has_electron_exe_in_app(app: &Path) -> bool {
         .any(|name| app.join(name).is_file())
 }
 
+/// В файле есть импорт droute.dll. Так отличается пропатченный droute
+/// `version.dll`, даже если рядом уже не осталось двух других библиотек.
+fn file_references_droute(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else { return false };
+    let needle = b"droute.dll";
+    bytes
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// Временные файлы, которые droute создаёт при установке/обновлении.
+fn is_droute_temp_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let bases = [
+        "droute.dll",
+        "weave_proxy.dll",
+        "version.dll",
+        "droute.updaterhook.dll",
+        "update.exe.config",
+    ];
+    bases.into_iter().any(|base| {
+        lower.starts_with(base)
+            && lower.as_bytes().get(base.len()) == Some(&b'.')
+            && lower.contains(".tmp")
+    })
+}
+
+fn cleanup_droute_temp_files(dir: &Path) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else { return errors };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if entry.path().is_file() && is_droute_temp_name(&name) {
+            if let Err(e) = remove_owned_file(&entry.path()) {
+                errors.push(e);
+            }
+        }
+    }
+    errors
+}
+
 /// Убрать только известные файлы патча Droute из корня Electron Discord.
 /// Каталоги клиента, его обновлятор и профиль пользователя не трогаем.
 fn cleanup_electron_patch(root: &Path) -> Vec<String> {
@@ -772,13 +821,17 @@ fn cleanup_electron_patch(root: &Path) -> Vec<String> {
             // version.dll — системная DLL с дописанным импортом Droute.
             let droute = app.join("droute.dll");
             let weave = app.join("weave_proxy.dll");
-            if !droute.is_file() && !weave.is_file() {
+            let version = app.join("version.dll");
+            let version_is_droute = version.is_file() && file_references_droute(&version);
+            if !droute.is_file() && !weave.is_file() && !version_is_droute {
+                errors.extend(cleanup_droute_temp_files(&app));
                 continue;
             }
             // version.dll удаляем только при наличии обеих однозначно наших
-            // библиотек; уникальные droute.dll/weave убираем даже после сбоя.
-            if droute.is_file() && weave.is_file() {
-                if let Err(e) = remove_owned_file(&app.join("version.dll")) {
+            // библиотек или импорта droute.dll внутри самой DLL. Уникальные
+            // droute.dll/weave убираем даже после сбоя.
+            if (droute.is_file() && weave.is_file()) || version_is_droute {
+                if let Err(e) = remove_owned_file(&version) {
                     errors.push(e);
                 }
             }
@@ -787,16 +840,20 @@ fn cleanup_electron_patch(root: &Path) -> Vec<String> {
                     errors.push(e);
                 }
             }
+            errors.extend(cleanup_droute_temp_files(&app));
         }
     }
     // Squirrel-hook Droute тоже удаляем только парой и только по его маркеру.
-    if root.join("Droute.UpdaterHook.dll").is_file() {
-        for file in ["Droute.UpdaterHook.dll", "Update.exe.config"] {
-            if let Err(e) = remove_owned_file(&root.join(file)) {
+    let hook = root.join("Droute.UpdaterHook.dll");
+    let config = root.join("Update.exe.config");
+    if hook.is_file() || (config.is_file() && file_references_droute(&config)) {
+        for file in [hook, config] {
+            if let Err(e) = remove_owned_file(&file) {
                 errors.push(e);
             }
         }
     }
+    errors.extend(cleanup_droute_temp_files(root));
     errors
 }
 
@@ -808,6 +865,79 @@ fn cleanup_phoenix_shared(dir: &Path) -> Vec<String> {
         }
     }
     errors
+}
+
+fn root_has_droute_temp_files(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else { return false };
+    entries.flatten().any(|entry| {
+        entry.path().is_file()
+            && is_droute_temp_name(&entry.file_name().to_string_lossy())
+    })
+}
+
+fn electron_root_has_droute_artifacts(root: &Path) -> bool {
+    if root.join("Droute.UpdaterHook.dll").is_file()
+        || file_references_droute(&root.join("Update.exe.config"))
+        || root_has_droute_temp_files(root)
+    {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(root) else { return false };
+    entries.flatten().any(|entry| {
+        let app = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        app.is_dir()
+            && (name == "app" || name.starts_with("app-"))
+            && !is_phoenix_app_dir(&app)
+            && has_electron_exe_in_app(&app)
+            && (app.join("droute.dll").is_file()
+                || app.join("weave_proxy.dll").is_file()
+                || file_references_droute(&app.join("version.dll"))
+                || root_has_droute_temp_files(&app))
+    })
+}
+
+#[cfg(windows)]
+fn droute_registry_present() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\droute")
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+fn droute_registry_present() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn cleanup_droute_registry() -> Vec<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    match RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(r"Software\droute") {
+        Ok(()) => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => vec![format!("реестр droute (HKCU\\Software\\droute): {e}")],
+    }
+}
+
+#[cfg(not(windows))]
+fn cleanup_droute_registry() -> Vec<String> {
+    Vec::new()
+}
+
+fn cleanup_droute_data(dir: &Path) -> Vec<String> {
+    if !dir.exists() {
+        return Vec::new();
+    }
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![format!(
+            "служебная папка droute {}: {e}",
+            dir.display()
+        )],
+    }
 }
 
 /// Снять патч Electron без запуска внешнего деинсталлятора Droute.
@@ -827,7 +957,7 @@ fn uninstall_phoenix(_resources_dir: &Path, data_dir: &Path) -> Vec<String> {
     if let Err(e) = restore_phoenix_shortcuts(data_dir) {
         errors.push(e);
     }
-    cleanup_links(data_dir);
+    errors.extend(cleanup_links(data_dir));
     if let Some(base) = local_appdata() {
         errors.extend(cleanup_phoenix_shared(&base.join("droute")));
     }
@@ -1028,6 +1158,41 @@ pub fn launch_branch(branch: DiscordBranch, preferred_paths: &[PathBuf]) -> Resu
     }
 }
 
+/// Запустить те же клиенты Discord, которые были открыты до восстановления
+/// стока, уже без droute. Нужен, чтобы выход из ShelbyThrone не оставлял
+/// пользователя без Discord и ему не приходилось запускать клиент вручную.
+pub fn relaunch_stock(paths: &[PathBuf]) -> Result<usize, String> {
+    let mut launched = 0usize;
+    let mut seen = HashSet::new();
+    let mut errors = Vec::new();
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            name.as_str(),
+            "discord.exe" | "discordptb.exe" | "discordcanary.exe"
+        ) || !path.is_file()
+        {
+            continue;
+        }
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        match spawn_client(path, path.parent()) {
+            Ok(()) => launched += 1,
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() {
+        Ok(launched)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 /// Настроить droute только для выбранной пользователем ветки Discord.
 ///
 /// Electron и Phoenix имеют разные бинарники droute и разные способы установки.
@@ -1178,20 +1343,57 @@ pub fn apply(
     }
 }
 
-/// Снять патч droute и вернуть ярлыки Sunbird. Вызывается при выключении.
+/// Снять патч droute, вернуть ярлыки Sunbird и убрать служебные данные droute.
+/// Вызывается при выключении «Discord через VPN» и при выходе из ShelbyThrone.
 pub fn uninstall_all(resources_dir: &Path, data_dir: &Path) -> String {
     let mut errors = Vec::new();
-    if discord_running() {
+    if discord_running() && any_integration_installed(data_dir) {
         errors.push("Discord запущен — закройте его, файлы droute останутся до следующей попытки".to_string());
     } else {
         errors.extend(uninstall_phoenix(resources_dir, data_dir));
         errors.extend(uninstall_electron(resources_dir));
+        // После снятия патча и восстановления ярлыков в %LOCALAPPDATA%\droute
+        // остаются только логи, временные копии и настройки прокси самого droute.
+        // Это тоже наследие интеграции: без него следующие способы обхода
+        // получают Discord в исходном состоянии.
+        if let Some(base) = local_appdata() {
+            errors.extend(cleanup_droute_data(&base.join("droute")));
+        }
+        errors.extend(cleanup_droute_registry());
     }
     if errors.is_empty() {
-        "droute удалён; прежние ярлыки Discord восстановлены".to_string()
+        "droute удалён: патч, ярлыки, помощник ярлыков и настройки очищены".to_string()
     } else {
         format!("droute: {}", util::truncate_chars(&errors.join("; "), 900))
     }
+}
+
+/// Что именно из droute ещё осталось на диске или в реестре. Нужно для
+/// проверки, что выход из ShelbyThrone действительно вернул Discord в сток.
+pub fn droute_artifacts_remaining(data_dir: &Path) -> Vec<String> {
+    let mut left = Vec::new();
+    if electron_roots()
+        .iter()
+        .any(|(root, _)| electron_root_has_droute_artifacts(root))
+    {
+        left.push("файлы droute в Discord".to_string());
+    }
+    if local_appdata()
+        .map(|base| base.join("droute").exists())
+        .unwrap_or(false)
+    {
+        left.push("служебная папка droute".to_string());
+    }
+    if links_path(data_dir).exists() {
+        left.push("список junction-ссылок droute".to_string());
+    }
+    if shortcut_backup_path(data_dir).exists() {
+        left.push("резервная копия ярлыков droute".to_string());
+    }
+    if droute_registry_present() {
+        left.push("настройки droute в реестре".to_string());
+    }
+    left
 }
 
 #[cfg(test)]
@@ -1371,6 +1573,74 @@ mod tests {
         assert!(client.join("Discord.exe").is_file());
         assert!(client.join("accounts").join("account.json").is_file());
         assert!(cleanup_phoenix_shared(&droute_dir).is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cleanup_removes_patched_version_dll_without_other_side_libraries() {
+        let base = temp_dir("partial-electron-patch");
+        let app = base.join("Discord").join("app-1.0.1");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("Discord.exe"), b"client").unwrap();
+        fs::write(app.join("version.dll"), b"fake PE import droute.dll\0").unwrap();
+
+        assert!(electron_root_has_droute_artifacts(&base.join("Discord")));
+        assert!(cleanup_electron_patch(&base.join("Discord")).is_empty());
+        assert!(!app.join("version.dll").exists());
+        assert!(app.join("Discord.exe").is_file());
+        assert!(!electron_root_has_droute_artifacts(&base.join("Discord")));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cleanup_removes_droute_staging_and_backup_files_only() {
+        let base = temp_dir("staging-cleanup");
+        let app = base.join("Discord").join("app-1.0.1");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("Discord.exe"), b"client").unwrap();
+        fs::write(app.join("version.dll"), b"fake PE import droute.dll\0").unwrap();
+        for temp in [
+            "droute.dll.droute.0123456789abcdef.tmp",
+            "weave_proxy.dll.0123456789abcdef.tmp.bak",
+            "version.dll.droute.abcdef.tmp",
+        ] {
+            fs::write(app.join(temp), b"staging").unwrap();
+        }
+        fs::write(app.join("user-notes.tmp"), b"keep").unwrap();
+        fs::write(
+            base.join("Discord").join("Droute.UpdaterHook.dll.abc.tmp"),
+            b"staging",
+        )
+        .unwrap();
+
+        assert!(cleanup_electron_patch(&base.join("Discord")).is_empty());
+        for name in [
+            "droute.dll.droute.0123456789abcdef.tmp",
+            "weave_proxy.dll.0123456789abcdef.tmp.bak",
+            "version.dll.droute.abcdef.tmp",
+        ] {
+            assert!(!app.join(name).exists(), "{name} should be removed");
+        }
+        assert!(!base
+            .join("Discord")
+            .join("Droute.UpdaterHook.dll.abc.tmp")
+            .exists());
+        assert!(app.join("user-notes.tmp").is_file());
+        assert!(app.join("Discord.exe").is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cleanup_droute_data_removes_logs_and_temp_backups() {
+        let base = temp_dir("droute-data");
+        let droute = base.join("droute");
+        fs::create_dir_all(droute.join("logs")).unwrap();
+        fs::write(droute.join("logs").join("droute.log"), b"log").unwrap();
+        fs::write(droute.join("droute.dll.abc.tmp.bak"), b"backup").unwrap();
+        assert!(cleanup_droute_data(&droute).is_empty());
+        assert!(!droute.exists());
+        assert!(base.is_dir());
+        assert!(cleanup_droute_data(&droute).is_empty());
         let _ = fs::remove_dir_all(base);
     }
 }

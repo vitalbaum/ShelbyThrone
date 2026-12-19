@@ -2814,7 +2814,7 @@ impl Controller {
         let _ = std::thread::Builder::new()
             .name("shelby-restart".into())
             .spawn(move || {
-                state.shutdown();
+                state.shutdown_for_restart();
                 let result = match std::env::current_exe() {
                     Ok(exe) => {
                         let mut cmd = std::process::Command::new(exe);
@@ -2862,7 +2862,7 @@ impl Controller {
                 if result.is_ok() {
                     // Elevated-копия уже запущена и ждёт этот PID. Возвращаем
                     // системный прокси и освобождаем порты до её старта.
-                    state.shutdown();
+                    state.shutdown_for_restart();
                 }
                 let _ = tx.send(BgMsg::ElevationReady(result));
             });
@@ -2888,9 +2888,12 @@ impl Controller {
             return;
         }
         self.quit_started = true;
-        self.state.shutdown();
         self.tray_state = None;
         let _ = self.ui.hide();
+        // Выход полностью снимает droute и возвращает Discord в сток. Если
+        // Discord был открыт, он закроется лишь на время очистки и откроется
+        // снова уже в обычном режиме.
+        self.state.shutdown();
         let _ = slint::quit_event_loop();
     }
 

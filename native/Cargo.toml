@@ -1,6 +1,6 @@
 [package]
 name = "shelbythrone"
-version = "1.1.4"
+version = "1.1.5"
 edition = "2021"
 description = "ShelbyThrone — нативный VPN-клиент для Windows на Rust + Slint с ядрами sing-box и Xray"
 authors = ["ShelbyThrone"]
