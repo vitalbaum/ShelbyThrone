@@ -1146,12 +1146,8 @@ impl Controller {
             .version
             .clone()
             .unwrap_or_else(|| "не установлен".to_string());
-        let clients = shelbythrone_lib::discord_droute::detected_clients();
-        let client_names = clients
-            .iter()
-            .map(|c| c.label)
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let client_status = shelbythrone_lib::discord_droute::client_status();
+        let clients = &client_status.clients;
         let electron_detected = clients
             .iter()
             .any(|c| c.kind == shelbythrone_lib::discord_droute::ClientKind::Electron);
@@ -1160,18 +1156,17 @@ impl Controller {
             .any(|c| c.kind == shelbythrone_lib::discord_droute::ClientKind::Phoenix);
         let missing_resources = (electron_detected && !snap.cores.droute_electron.available)
             || (phoenix_detected && !snap.cores.droute_phoenix.available);
-        let pending = shelbythrone_lib::discord_droute::pending_clients();
-        let applied = shelbythrone_lib::discord_droute::applied_clients();
-        let applied_names = applied.join(" · ");
-        let applied_text = if applied_names.is_empty() {
+        let pending = &client_status.pending;
+        let active_clients = if settings.discord_helper {
+            client_status.active.clone()
+        } else {
+            Vec::new()
+        };
+        let active_names = active_clients.join(" · ");
+        let active_text = if active_names.is_empty() {
             "—".to_string()
         } else {
-            applied_names
-        };
-        let applied_status = if applied.is_empty() {
-            "Пока не применён ни к одному клиенту".to_string()
-        } else {
-            format!("Применён к: {applied_text}")
+            active_names
         };
         let discord_version = if electron_detected {
             electron_version.clone()
@@ -1193,33 +1188,43 @@ impl Controller {
                 "droute не найден".to_string(),
                 "Откройте вкладку «Обновления» и обновите droute.".to_string(),
             )
-        } else if pending.is_empty() {
+        } else if !pending.is_empty() {
+            if client_status.running {
+                (
+                    "Применяю droute…".to_string(),
+                    format!(
+                        "ShelbyThrone закроет и снова откроет Discord, чтобы применить интеграцию. Ожидают: {}.",
+                        pending.join(", ")
+                    ),
+                )
+            } else {
+                (
+                    "droute готов к запуску".to_string(),
+                    format!(
+                        "Откройте Discord — интеграция применится автоматически. Ожидают: {}.",
+                        pending.join(", ")
+                    ),
+                )
+            }
+        } else if !active_clients.is_empty() {
             (
                 "droute активен".to_string(),
-                format!("{applied_status}. Голос, видео и демонстрация экрана идут через VPN."),
+                "Голос, видео и демонстрация экрана идут через VPN.".to_string(),
             )
-        } else if shelbythrone_lib::discord_droute::discord_running() {
+        } else if client_status.running {
             (
-                "Применяю droute…".to_string(),
-                format!(
-                    "{applied_status}. ShelbyThrone закроет и снова откроет Discord, чтобы применить интеграцию. Ожидают: {}.",
-                    pending.join(", ")
-                ),
+                "droute не активен".to_string(),
+                "Запущенный Discord не использует droute. Закройте его и откройте снова.".to_string(),
             )
         } else {
             (
                 "droute готов к запуску".to_string(),
-                format!(
-                    "{applied_status}. Откройте Discord — интеграция применится автоматически. Ожидают: {}.",
-                    pending.join(", ")
-                ),
+                "Discord закрыт. Откройте его — интеграция уже установлена, весь трафик пойдёт через VPN."
+                    .to_string(),
             )
         };
-        let discord_clients = if clients.is_empty() {
-            "Discord не найден".to_string()
-        } else {
-            format!("Найдено: {client_names}\nПрименено: {applied_text}")
-        };
+        let discord_clients = format!("Активный клиент: {active_text}");
+        let discord_active = !active_clients.is_empty();
 
         let app_state = self.update_states.get(&ComponentId::App);
         let app_info = app_state.and_then(|s| s.info.as_ref());
@@ -1415,6 +1420,7 @@ impl Controller {
             discord_electron_version: electron_version.into(),
             discord_phoenix_version: phoenix_version.into(),
             discord_clients: discord_clients.into(),
+            discord_active,
             save_state: save_state.into(),
             settings_error: self.settings_error.clone().unwrap_or_default().into(),
             settings_busy: self.settings_busy,

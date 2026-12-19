@@ -21,7 +21,7 @@ fn base_view(theme: &str) -> View {
     let mut v = View::default();
     v.appearance = theme.into();
     v.page = "home".into();
-    v.version = "1.1.7".into();
+    v.version = "1.1.8".into();
     v.is_connected = true;
     v.phase = "running".into();
     v.secure_label = "ЗАЩИЩЕНО".into();
@@ -62,9 +62,10 @@ fn base_view(theme: &str) -> View {
     v.discord_branch = "phoenix".into();
     v.discord_electron_detected = true;
     v.discord_phoenix_detected = true;
-    v.discord_clients = "Найдено: Discord · Discord Phoenix (Sunbird) · Discord Phoenix\nПрименено: Discord · Discord Phoenix (Sunbird) · Discord Phoenix".into();
+    v.discord_clients = "Активный клиент: Discord".into();
+    v.discord_active = true;
     v.discord_status_title = "droute активен".into();
-    v.discord_status_detail = "Применён к: Discord · Discord Phoenix (Sunbird) · Discord Phoenix. Голос, видео и демонстрация экрана идут через VPN.".into();
+    v.discord_status_detail = "Голос, видео и демонстрация экрана идут через VPN.".into();
     v.update_badge = "Обновления".into();
     v.has_update = false;
     v.update_checking = false;
@@ -72,10 +73,10 @@ fn base_view(theme: &str) -> View {
     v.auto_switch = true;
     v.auto_connect = false;
     v.save_state = "".into();
-    v.app_version = "1.1.7".into();
-    v.app_latest = "1.1.7".into();
+    v.app_version = "1.1.8".into();
+    v.app_latest = "1.1.8".into();
     v.app_checked = true;
-    v.app_status = "Установлена 1.1.7 · актуальная версия".into();
+    v.app_status = "Установлена 1.1.8 · актуальная версия".into();
     v
 }
 
@@ -513,11 +514,11 @@ fn main() {
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "settings.png");
 
-    // Все найденные клиенты показываются одновременно, без выбора ветки.
+    // Активным считается только запущенный и уже пропатченный клиент.
     let mut view = base_view("black");
     view.page = "home".into();
     view.discord_branch = "electron".into();
-    view.discord_clients = "Найдено: Discord · Discord Phoenix (Sunbird) · Discord Phoenix\nПрименено: Discord · Discord Phoenix (Sunbird) · Discord Phoenix".into();
+    view.discord_clients = "Активный клиент: Discord".into();
     data.set_view(view.clone());
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "home-discord-electron.png");

@@ -447,7 +447,7 @@ export component DiscordSettingsCard inherits Card {
             cross-axis-alignment: center;
             Rectangle {
                 width: 7px; height: 7px; border-radius: 4px;
-                background: Data.view.discord-enabled ? Theme.success : Theme.faint;
+                background: Data.view.discord-active ? Theme.success : Theme.faint;
             }
             Text {
                 text: Data.view.discord-clients;

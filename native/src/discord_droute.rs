@@ -382,16 +382,6 @@ fn client_ready(client: &DetectedClient) -> bool {
     }
 }
 
-/// Клиенты, к которым droute уже применён. Это именно фактически
-/// пропатченные установки, а не весь список найденного на компьютере.
-pub fn applied_clients() -> Vec<&'static str> {
-    detected_clients()
-        .into_iter()
-        .filter(client_ready)
-        .map(|client| client.label)
-        .collect()
-}
-
 /// Установленные клиенты, для которых droute ещё не готов.
 pub fn pending_clients() -> Vec<&'static str> {
     detected_clients()
@@ -1338,6 +1328,75 @@ pub fn running_clients() -> Vec<RunningClient> {
     out
 }
 
+/// Состояние Discord-клиентов для интерфейса. `active` — это только те
+/// установленные клиенты, к которым применён droute и чьи процессы сейчас
+/// запущены. Остальные найденные установки сюда не попадают.
+#[derive(Debug, Clone)]
+pub struct DiscordClientStatus {
+    pub clients: Vec<DetectedClient>,
+    pub pending: Vec<&'static str>,
+    pub active: Vec<&'static str>,
+    pub running: bool,
+}
+
+fn running_client_matches(client: &DetectedClient, running: &RunningClient) -> bool {
+    match client.kind {
+        ClientKind::Electron => {
+            running.kind == RunningKind::Electron
+                && path_is_inside(&running.launch_path, &client.root)
+        }
+        ClientKind::Phoenix => {
+            matches!(running.kind, RunningKind::Phoenix | RunningKind::Sunbird)
+                && running
+                    .root
+                    .as_ref()
+                    .map(|root| same_directory(root, &client.root))
+                    .unwrap_or(false)
+        }
+    }
+}
+
+fn active_client_labels_with<F>(
+    clients: &[DetectedClient],
+    running: &[RunningClient],
+    ready: F,
+) -> Vec<&'static str>
+where
+    F: Fn(&DetectedClient) -> bool,
+{
+    let mut labels = Vec::new();
+    for client in clients {
+        if !ready(client)
+            || !running
+                .iter()
+                .any(|running_client| running_client_matches(client, running_client))
+        {
+            continue;
+        }
+        if !labels.contains(&client.label) {
+            labels.push(client.label);
+        }
+    }
+    labels
+}
+
+pub fn client_status() -> DiscordClientStatus {
+    let clients = detected_clients();
+    let running = running_clients();
+    let pending = clients
+        .iter()
+        .filter(|client| !client_ready(client))
+        .map(|client| client.label)
+        .collect();
+    let active = active_client_labels_with(&clients, &running, client_ready);
+    DiscordClientStatus {
+        clients,
+        pending,
+        active,
+        running: !running.is_empty(),
+    }
+}
+
 /// Обычные пути запуска без droute. Нужны для восстановления стока.
 pub fn running_client_paths() -> Vec<PathBuf> {
     running_clients()
@@ -1778,6 +1837,69 @@ mod tests {
         ));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn active_client_labels_require_a_ready_running_client() {
+        let electron_root = PathBuf::from(r"C:\ShelbyTest\Discord");
+        let phoenix_root = electron_root.join("phoenix-1.2.3");
+        let sunbird_root = PathBuf::from(r"C:\ShelbyTest\DiscordPhoenix");
+        let clients = vec![
+            DetectedClient {
+                label: "Discord",
+                kind: ClientKind::Electron,
+                root: electron_root.clone(),
+                sunbird: false,
+            },
+            DetectedClient {
+                label: "Discord Phoenix",
+                kind: ClientKind::Phoenix,
+                root: phoenix_root.clone(),
+                sunbird: false,
+            },
+            DetectedClient {
+                label: "Discord Phoenix (Sunbird)",
+                kind: ClientKind::Phoenix,
+                root: sunbird_root.clone(),
+                sunbird: true,
+            },
+        ];
+        let electron = RunningClient {
+            launch_path: electron_root
+                .join("app-1.0.9275")
+                .join("Discord.exe"),
+            kind: RunningKind::Electron,
+            root: None,
+        };
+        let phoenix = RunningClient {
+            launch_path: phoenix_root.join("Discord.exe"),
+            kind: RunningKind::Phoenix,
+            root: Some(phoenix_root.clone()),
+        };
+        let sunbird = RunningClient {
+            launch_path: PathBuf::from(r"C:\ShelbyTest\Sunbird\sunbird.exe"),
+            kind: RunningKind::Sunbird,
+            root: Some(sunbird_root.clone()),
+        };
+
+        assert_eq!(
+            active_client_labels_with(&clients, &[electron.clone()], |_| true),
+            vec!["Discord"]
+        );
+        assert_eq!(
+            active_client_labels_with(&clients, &[phoenix.clone()], |_| true),
+            vec!["Discord Phoenix"]
+        );
+        assert_eq!(
+            active_client_labels_with(&clients, &[sunbird], |_| true),
+            vec!["Discord Phoenix (Sunbird)"]
+        );
+        assert_eq!(
+            active_client_labels_with(&clients, &[electron.clone(), phoenix], |_| true),
+            vec!["Discord", "Discord Phoenix"]
+        );
+        assert!(active_client_labels_with(&clients, &[], |_| true).is_empty());
+        assert!(active_client_labels_with(&clients, &[electron], |_| false).is_empty());
     }
 
     #[test]
