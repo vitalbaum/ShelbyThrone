@@ -1161,6 +1161,18 @@ impl Controller {
         let missing_resources = (electron_detected && !snap.cores.droute_electron.available)
             || (phoenix_detected && !snap.cores.droute_phoenix.available);
         let pending = shelbythrone_lib::discord_droute::pending_clients();
+        let applied = shelbythrone_lib::discord_droute::applied_clients();
+        let applied_names = applied.join(" · ");
+        let applied_text = if applied_names.is_empty() {
+            "—".to_string()
+        } else {
+            applied_names
+        };
+        let applied_status = if applied.is_empty() {
+            "Пока не применён ни к одному клиенту".to_string()
+        } else {
+            format!("Применён к: {applied_text}")
+        };
         let discord_version = if electron_detected {
             electron_version.clone()
         } else {
@@ -1184,13 +1196,13 @@ impl Controller {
         } else if pending.is_empty() {
             (
                 "droute активен".to_string(),
-                "Голос, видео и демонстрация экрана всех найденных клиентов идут через VPN.".to_string(),
+                format!("{applied_status}. Голос, видео и демонстрация экрана идут через VPN."),
             )
         } else if shelbythrone_lib::discord_droute::discord_running() {
             (
                 "Применяю droute…".to_string(),
                 format!(
-                    "ShelbyThrone закроет и снова откроет Discord, чтобы применить интеграцию. Ожидают: {}.",
+                    "{applied_status}. ShelbyThrone закроет и снова откроет Discord, чтобы применить интеграцию. Ожидают: {}.",
                     pending.join(", ")
                 ),
             )
@@ -1198,7 +1210,7 @@ impl Controller {
             (
                 "droute готов к запуску".to_string(),
                 format!(
-                    "Откройте Discord — интеграция применится автоматически. Ожидают: {}.",
+                    "{applied_status}. Откройте Discord — интеграция применится автоматически. Ожидают: {}.",
                     pending.join(", ")
                 ),
             )
@@ -1206,7 +1218,7 @@ impl Controller {
         let discord_clients = if clients.is_empty() {
             "Discord не найден".to_string()
         } else {
-            format!("Найдено: {client_names}")
+            format!("Найдено: {client_names}\nПрименено: {applied_text}")
         };
 
         let app_state = self.update_states.get(&ComponentId::App);

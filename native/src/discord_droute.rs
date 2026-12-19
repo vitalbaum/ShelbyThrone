@@ -375,15 +375,28 @@ pub fn detected_clients() -> Vec<DetectedClient> {
 }
 
 /// Установленные клиенты, для которых droute ещё не готов.
+fn client_ready(client: &DetectedClient) -> bool {
+    match client.kind {
+        ClientKind::Electron => electron_root_is_patched(&client.root),
+        ClientKind::Phoenix => phoenix_root_installed(&client.root),
+    }
+}
+
+/// Клиенты, к которым droute уже применён. Это именно фактически
+/// пропатченные установки, а не весь список найденного на компьютере.
+pub fn applied_clients() -> Vec<&'static str> {
+    detected_clients()
+        .into_iter()
+        .filter(client_ready)
+        .map(|client| client.label)
+        .collect()
+}
+
+/// Установленные клиенты, для которых droute ещё не готов.
 pub fn pending_clients() -> Vec<&'static str> {
     detected_clients()
         .into_iter()
-        .filter(|client| {
-            match client.kind {
-                ClientKind::Electron => !electron_root_is_patched(&client.root),
-                ClientKind::Phoenix => !phoenix_root_installed(&client.root),
-            }
-        })
+        .filter(|client| !client_ready(client))
         .map(|client| client.label)
         .collect()
 }
@@ -514,6 +527,77 @@ fn configure_phoenix(
         ],
     )
     .map(|_| ())
+}
+
+/// Droute 2.x (Electron) читает Host/Port из HKCU\Software\droute, а
+/// droute 3.x (Phoenix/Sunbird) — из вложенного ключа proxy. Установщик
+/// Phoenix при каждом CLI-запуске переносит старые значения в proxy и удаляет
+/// их из корня. Поэтому после установки всех клиентов возвращаем корневые
+/// значения: иначе Electron получает порт по умолчанию 1080, а
+/// зарегистрированный SOCKS-помощник слушает другой порт. TCP ещё может
+/// успеть подняться, но UDP ASSOCIATE для RTC падает с WSAECONNREFUSED.
+fn mirror_proxy_settings(root: &winreg::RegKey, proxy_port: u16) -> Result<(), String> {
+    let (proxy, _) = root
+        .create_subkey("proxy")
+        .map_err(|e| format!("не удалось открыть HKCU\\Software\\droute\\proxy: {e}"))?;
+
+    // Берём необязательные параметры из нового ключа. Если его ещё нет,
+    // источником служат значения, которые записал установщик Electron.
+    let user: String = proxy
+        .get_value("User")
+        .or_else(|_| root.get_value("User"))
+        .unwrap_or_default();
+    let password: String = proxy
+        .get_value("Password")
+        .or_else(|_| root.get_value("Password"))
+        .unwrap_or_default();
+    let connect_timeout: u32 = proxy
+        .get_value("ConnectTimeout")
+        .or_else(|_| root.get_value("ConnectTimeout"))
+        .unwrap_or(5000);
+    let reconnect_interval: u32 = proxy
+        .get_value("ReconnectInterval")
+        .or_else(|_| root.get_value("ReconnectInterval"))
+        .unwrap_or(3000);
+    let host = PROXY_HOST.to_string();
+
+    for target in [root, &proxy] {
+        target
+            .set_value("Host", &host)
+            .map_err(|e| format!("не удалось записать Host droute: {e}"))?;
+        target
+            .set_value("Port", &(proxy_port as u32))
+            .map_err(|e| format!("не удалось записать Port droute: {e}"))?;
+        target
+            .set_value("User", &user)
+            .map_err(|e| format!("не удалось записать User droute: {e}"))?;
+        target
+            .set_value("Password", &password)
+            .map_err(|e| format!("не удалось записать Password droute: {e}"))?;
+        target
+            .set_value("ConnectTimeout", &connect_timeout)
+            .map_err(|e| format!("не удалось записать ConnectTimeout droute: {e}"))?;
+        target
+            .set_value("ReconnectInterval", &reconnect_interval)
+            .map_err(|e| format!("не удалось записать ReconnectInterval droute: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn sync_proxy_settings(proxy_port: u16) -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (root, _) = hkcu
+        .create_subkey(r"Software\droute")
+        .map_err(|e| format!("не удалось открыть HKCU\\Software\\droute: {e}"))?;
+    mirror_proxy_settings(&root, proxy_port)
+}
+
+#[cfg(not(windows))]
+fn sync_proxy_settings(_proxy_port: u16) -> Result<(), String> {
+    Err("droute поддерживается только в Windows".to_string())
 }
 
 fn links_path(data_dir: &Path) -> PathBuf {
@@ -1539,6 +1623,11 @@ pub fn apply(
                 configure_errors.push(format!("Phoenix: {e}"));
             }
         }
+        // Phoenix-установщик мог только что перенести настройки в proxy и
+        // удалить их из корня. Восстанавливаем оба представления настроек.
+        if let Err(e) = sync_proxy_settings(relay_port) {
+            configure_errors.push(format!("настройки droute: {e}"));
+        }
         let pending = pending_clients();
         if pending.is_empty() {
             parts.insert(0, "droute настроен, адрес прокси обновлён".to_string());
@@ -1587,6 +1676,14 @@ pub fn apply(
                 errors.push(format!("ярлыки {}: {e}", root.display()));
             }
         }
+    }
+    // Phoenix droute 3 хранит адрес прокси в отдельном подключе и удаляет
+    // старые значения из корня. Electron droute 2 читает только корень,
+    // поэтому после установки всех клиентов поддерживаем оба ключа
+    // синхронными. Иначе RTC в Electron пытается открыть UDP через
+    // несуществующий 127.0.0.1:1080 вместо SOCKS-помощника.
+    if let Err(e) = sync_proxy_settings(relay_port) {
+        errors.push(format!("настройки droute: {e}"));
     }
 
     let pending = pending_clients();
@@ -1960,5 +2057,47 @@ mod tests {
         assert!(base.is_dir());
         assert!(cleanup_droute_data(&droute).is_empty());
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn proxy_port_is_visible_to_both_electron_and_phoenix() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(
+            r"Software\ShelbyThrone-droute-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let (root, _) = hkcu.create_subkey(&path).unwrap();
+        // Состояние после установщика Phoenix droute 3: настройки перенесены
+        // во вложенный ключ proxy, а корневые значения удалены.
+        let (old_proxy, _) = root.create_subkey("proxy").unwrap();
+        old_proxy.set_value("Host", &"127.0.0.1".to_string()).unwrap();
+        old_proxy.set_value("Port", &1080u32).unwrap();
+        old_proxy.set_value("User", &"user".to_string()).unwrap();
+        old_proxy.set_value("Password", &"pass".to_string()).unwrap();
+        old_proxy.set_value("ConnectTimeout", &7000u32).unwrap();
+        old_proxy.set_value("ReconnectInterval", &4000u32).unwrap();
+        root.set_value("LogLevel", &2u32).unwrap();
+
+        mirror_proxy_settings(&root, 20810).unwrap();
+
+        for key in [&root, &old_proxy] {
+            assert_eq!(key.get_value::<String, _>("Host").unwrap(), "127.0.0.1");
+            assert_eq!(key.get_value::<u32, _>("Port").unwrap(), 20810);
+            assert_eq!(key.get_value::<String, _>("User").unwrap(), "user");
+            assert_eq!(key.get_value::<String, _>("Password").unwrap(), "pass");
+            assert_eq!(key.get_value::<u32, _>("ConnectTimeout").unwrap(), 7000);
+            assert_eq!(key.get_value::<u32, _>("ReconnectInterval").unwrap(), 4000);
+        }
+
+        drop(old_proxy);
+        drop(root);
+        hkcu.delete_subkey_all(&path).unwrap();
     }
 }
