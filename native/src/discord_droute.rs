@@ -644,7 +644,11 @@ fn shortcut_backup_path(data_dir: &Path) -> PathBuf {
     data_dir.join("droute-shortcuts.json")
 }
 
-fn run_shortcut_script(mode: &str, data_dir: &Path) -> Result<String, String> {
+fn run_shortcut_script(
+    mode: &str,
+    data_dir: &Path,
+    phoenix_root: Option<&Path>,
+) -> Result<String, String> {
     let runtime = data_dir.join("runtime");
     fs::create_dir_all(&runtime)
         .map_err(|e| format!("не удалось подготовить папку для ярлыков droute: {e}"))?;
@@ -654,6 +658,7 @@ fn run_shortcut_script(mode: &str, data_dir: &Path) -> Result<String, String> {
     let local = local_appdata().unwrap_or_default();
     let launcher = local.join("droute").join("drun.exe");
     let sunbird = local.join("Sunbird");
+    let integration = local.join("droute").join("integration.xml");
     let mut cmd = Command::new(powershell_exe());
     cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
@@ -664,7 +669,12 @@ fn run_shortcut_script(mode: &str, data_dir: &Path) -> Result<String, String> {
         .arg("-Launcher")
         .arg(&launcher)
         .arg("-SunbirdDir")
-        .arg(&sunbird);
+        .arg(&sunbird)
+        .arg("-DrouteState")
+        .arg(&integration);
+    if let Some(root) = phoenix_root {
+        cmd.arg("-PhoenixRoot").arg(root);
+    }
     util::apply_no_window(&mut cmd);
     let output = cmd
         .output()
@@ -688,12 +698,12 @@ fn run_shortcut_script(mode: &str, data_dir: &Path) -> Result<String, String> {
     }
 }
 
-fn restore_sunbird_shortcuts(data_dir: &Path) -> Result<String, String> {
-    run_shortcut_script("restore", data_dir)
+fn restore_phoenix_shortcuts(data_dir: &Path) -> Result<String, String> {
+    run_shortcut_script("restore", data_dir, None)
 }
 
-fn redirect_sunbird_shortcuts(data_dir: &Path) -> Result<String, String> {
-    run_shortcut_script("replace", data_dir)
+fn redirect_phoenix_shortcuts(data_dir: &Path, root: &Path) -> Result<String, String> {
+    run_shortcut_script("replace", data_dir, Some(root))
 }
 
 fn install_phoenix(
@@ -721,45 +731,106 @@ fn install_phoenix(
         sunbird,
         "--no-desktop-shortcut",
         "--no-start-menu-shortcut",
-        "--replace-shortcuts",
     ];
     run(&exe, &args)?;
-    // Отдельно перенаправляем ярлыки Sunbird (sunbird.exe -> drun.exe).
-    redirect_sunbird_shortcuts(data_dir)?;
+    // Droute больше не получает права менять пользовательские ярлыки:
+    // перенаправляем только ярлыки Phoenix/Sunbird через собственный
+    // резервный список, который умеем безопасно восстановить.
+    redirect_phoenix_shortcuts(data_dir, root)?;
     Ok(1)
 }
 
-fn uninstall_shared(exe: &Path) -> Vec<String> {
-    if !exe.is_file() {
-        return Vec::new();
-    }
-    match run(exe, &["--uninstall"]) {
-        Ok(_) => Vec::new(),
-        Err(e) => vec![e],
+fn remove_owned_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
-fn uninstall_electron(resources_dir: &Path) -> Vec<String> {
-    let exe = electron_path(resources_dir);
-    if !exe.is_file() {
-        return Vec::new();
-    }
+fn has_electron_exe_in_app(app: &Path) -> bool {
+    ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]
+        .into_iter()
+        .any(|name| app.join(name).is_file())
+}
+
+/// Убрать только известные файлы патча Droute из корня Electron Discord.
+/// Каталоги клиента, его обновлятор и профиль пользователя не трогаем.
+fn cleanup_electron_patch(root: &Path) -> Vec<String> {
     let mut errors = Vec::new();
-    for (_, branch) in electron_roots() {
-        if let Err(e) = run(&exe, &["--uninstall", "--branch", branch]) {
-            errors.push(format!("{branch}: {e}"));
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let app = entry.path();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !app.is_dir()
+                || !(name == "app" || name.starts_with("app-"))
+                || is_phoenix_app_dir(&app)
+                || !has_electron_exe_in_app(&app)
+            {
+                continue;
+            }
+            // version.dll — системная DLL с дописанным импортом Droute.
+            let droute = app.join("droute.dll");
+            let weave = app.join("weave_proxy.dll");
+            if !droute.is_file() && !weave.is_file() {
+                continue;
+            }
+            // version.dll удаляем только при наличии обеих однозначно наших
+            // библиотек; уникальные droute.dll/weave убираем даже после сбоя.
+            if droute.is_file() && weave.is_file() {
+                if let Err(e) = remove_owned_file(&app.join("version.dll")) {
+                    errors.push(e);
+                }
+            }
+            for file in ["droute.dll", "weave_proxy.dll"] {
+                if let Err(e) = remove_owned_file(&app.join(file)) {
+                    errors.push(e);
+                }
+            }
+        }
+    }
+    // Squirrel-hook Droute тоже удаляем только парой и только по его маркеру.
+    if root.join("Droute.UpdaterHook.dll").is_file() {
+        for file in ["Droute.UpdaterHook.dll", "Update.exe.config"] {
+            if let Err(e) = remove_owned_file(&root.join(file)) {
+                errors.push(e);
+            }
         }
     }
     errors
 }
 
-fn uninstall_phoenix(resources_dir: &Path, data_dir: &Path) -> Vec<String> {
+fn cleanup_phoenix_shared(dir: &Path) -> Vec<String> {
     let mut errors = Vec::new();
-    if let Err(e) = restore_sunbird_shortcuts(data_dir) {
+    for file in ["drun.exe", "droute.dll", "weave_proxy.dll"] {
+        if let Err(e) = remove_owned_file(&dir.join(file)) {
+            errors.push(e);
+        }
+    }
+    errors
+}
+
+/// Снять патч Electron без запуска внешнего деинсталлятора Droute.
+fn uninstall_electron(_resources_dir: &Path) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (root, _) in electron_roots() {
+        errors.extend(cleanup_electron_patch(&root));
+    }
+    errors
+}
+
+/// Снять интеграцию Phoenix без запуска внешнего деинсталлятора.
+/// Удаляются только три бинарника Droute в его собственной папке и созданные
+/// ShelbyThrone junction-ссылки; файлы и профиль Discord остаются на месте.
+fn uninstall_phoenix(_resources_dir: &Path, data_dir: &Path) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Err(e) = restore_phoenix_shortcuts(data_dir) {
         errors.push(e);
     }
-    errors.extend(uninstall_shared(&phoenix_path(resources_dir)));
     cleanup_links(data_dir);
+    if let Some(base) = local_appdata() {
+        errors.extend(cleanup_phoenix_shared(&base.join("droute")));
+    }
     errors
 }
 
@@ -1224,6 +1295,82 @@ mod tests {
         assert_eq!(electron_exe_in_root(&root), Some(exe.clone()));
         assert!(path_is_inside(&exe, &root));
         assert!(!path_is_inside(&phoenix.join("Discord.exe"), &electron));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn electron_cleanup_only_removes_droute_files_and_preserves_user_data() {
+        let base = temp_dir("electron-cleanup");
+        let root = base.join("Discord");
+        let app = root.join("app-1.0.9999");
+        fs::create_dir_all(app.join("resources")).unwrap();
+        fs::create_dir_all(app.join("locales")).unwrap();
+        fs::create_dir_all(root.join("Local Storage").join("leveldb")).unwrap();
+
+        // Файлы клиента, обновлятора и профиля не должны пострадать.
+        let keep = [
+            app.join("Discord.exe"),
+            app.join("resources").join("app.asar"),
+            app.join("locales").join("ru.pak"),
+            root.join("Update.exe"),
+            root.join("Local Storage").join("leveldb").join("000003.log"),
+        ];
+        for file in &keep {
+            fs::write(file, b"user data").unwrap();
+        }
+        for file in ["version.dll", "droute.dll", "weave_proxy.dll"] {
+            fs::write(app.join(file), b"droute patch").unwrap();
+        }
+        fs::write(root.join("Droute.UpdaterHook.dll"), b"droute hook").unwrap();
+        fs::write(root.join("Update.exe.config"), b"droute config").unwrap();
+
+        assert!(cleanup_electron_patch(&root).is_empty());
+        for file in ["version.dll", "droute.dll", "weave_proxy.dll"] {
+            assert!(!app.join(file).exists(), "{file} should be removed");
+        }
+        assert!(!root.join("Droute.UpdaterHook.dll").exists());
+        assert!(!root.join("Update.exe.config").exists());
+        for file in &keep {
+            assert!(file.is_file(), "{} must be preserved", file.display());
+        }
+        assert!(cleanup_electron_patch(&root).is_empty());
+
+        // Официальный version.dll без пары библиотек Droute не трогаем.
+        let official = base.join("Discord-partial").join("app-1.0.9999");
+        fs::create_dir_all(&official).unwrap();
+        fs::write(official.join("Discord.exe"), b"client").unwrap();
+        fs::write(official.join("version.dll"), b"official system dll").unwrap();
+        assert!(cleanup_electron_patch(official.parent().unwrap()).is_empty());
+        assert!(official.join("Discord.exe").is_file());
+        assert!(official.join("version.dll").is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn phoenix_cleanup_removes_only_three_droute_binaries() {
+        let base = temp_dir("phoenix-cleanup");
+        let droute_dir = base.join("droute");
+        let logs = droute_dir.join("logs");
+        let client = base.join("DiscordPhoenix").join("app");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(client.join("accounts")).unwrap();
+        for file in ["drun.exe", "droute.dll", "weave_proxy.dll"] {
+            fs::write(droute_dir.join(file), b"droute binary").unwrap();
+        }
+        fs::write(droute_dir.join("settings.keep"), b"settings").unwrap();
+        fs::write(logs.join("launcher.log"), b"log").unwrap();
+        fs::write(client.join("Discord.exe"), b"client").unwrap();
+        fs::write(client.join("accounts").join("account.json"), b"profile").unwrap();
+
+        assert!(cleanup_phoenix_shared(&droute_dir).is_empty());
+        for file in ["drun.exe", "droute.dll", "weave_proxy.dll"] {
+            assert!(!droute_dir.join(file).exists());
+        }
+        assert!(droute_dir.join("settings.keep").is_file());
+        assert!(logs.join("launcher.log").is_file());
+        assert!(client.join("Discord.exe").is_file());
+        assert!(client.join("accounts").join("account.json").is_file());
+        assert!(cleanup_phoenix_shared(&droute_dir).is_empty());
         let _ = fs::remove_dir_all(base);
     }
 }

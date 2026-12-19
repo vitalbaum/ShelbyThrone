@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Backup,
     [string]$Launcher = '',
-    [string]$SunbirdDir = ''
+    [string]$SunbirdDir = '',
+    [string]$PhoenixRoot = '',
+    [string]$DrouteState = ''
 )
 
 # Droute itself only replaces shortcuts that point inside the Discord install
@@ -58,6 +60,69 @@ if ($Mode -eq 'restore') {
             }
         }
     }
+    # Сборки до этого исправления разрешали самому Droute заменять ярлыки. Он хранит их
+    # копии в integration.xml. Возвращаем такие ярлыки без запуска его
+    # деинсталлятора и только если ярлык всё ещё ведёт на drun.exe.
+    if ($DrouteState -and $Launcher -and (Test-Path -LiteralPath $DrouteState -PathType Leaf)) {
+        try {
+            [xml]$state = Get-Content -LiteralPath $DrouteState -Raw -Encoding UTF8
+            $launcherFull = [IO.Path]::GetFullPath($Launcher)
+            foreach ($rec in @($state.DrouteIntegration.Shortcuts.Shortcut)) {
+                $path = [string]$rec.Path
+                if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+                try {
+                    $shortcut = $shell.CreateShortcut($path)
+                    $currentTarget = [string]$shortcut.TargetPath
+                    if ($currentTarget -and -not [string]::Equals([IO.Path]::GetFullPath($currentTarget), $launcherFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    $shortcut.TargetPath = [string]$rec.TargetPath
+                    $shortcut.Arguments = [string]$rec.Arguments
+                    $shortcut.WorkingDirectory = [string]$rec.WorkingDirectory
+                    $shortcut.Description = [string]$rec.Description
+                    $shortcut.IconLocation = [string]$rec.IconLocation
+                    $windowStyle = 0
+                    if ([int]::TryParse([string]$rec.WindowStyle, [ref]$windowStyle) -and $windowStyle -gt 0) {
+                        $shortcut.WindowStyle = $windowStyle
+                    }
+                    if ([string]$rec.Hotkey) { $shortcut.Hotkey = [string]$rec.Hotkey }
+                    $shortcut.Save()
+                    $restored++
+                } catch {
+                    Write-Warning ("Could not restore Droute shortcut {0}: {1}" -f $path, $_.Exception.Message)
+                }
+            }
+        } catch {
+            Write-Warning ("Could not read Droute shortcut backup: {0}" -f $_.Exception.Message)
+        }
+    }
+    # Если в старой сборке ярлык уже указывал на drun.exe, но его оригинала не
+    # оказалось в списке резервных копий, возвращаем обычный запуск Sunbird.
+    $fallbackExe = ''
+    if ($SunbirdDir) { $fallbackExe = Join-Path $SunbirdDir 'sunbird.exe' }
+    if ($Launcher -and $fallbackExe -and (Test-Path -LiteralPath $fallbackExe -PathType Leaf)) {
+        $launcherFull = [IO.Path]::GetFullPath($Launcher)
+        $fallbackRoots = @(
+            [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory),
+            [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
+            [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+        foreach ($root in $fallbackRoots) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue)) {
+                try {
+                    $shortcut = $shell.CreateShortcut($file.FullName)
+                    $target = [string]$shortcut.TargetPath
+                    if (-not $target -or -not [string]::IsNullOrWhiteSpace([string]$shortcut.Arguments)) { continue }
+                    if (-not [string]::Equals([IO.Path]::GetFullPath($target), $launcherFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    $shortcut.TargetPath = $fallbackExe
+                    $shortcut.Arguments = ''
+                    $shortcut.WorkingDirectory = $SunbirdDir
+                    $shortcut.Save()
+                    $restored++
+                } catch {
+                    Write-Warning ("Could not repair launcher shortcut {0}: {1}" -f $file.FullName, $_.Exception.Message)
+                }
+            }
+        }
+    }
     Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue
     Write-Output ("restored={0}" -f $restored)
     exit 0
@@ -89,6 +154,10 @@ $sunbirdRoot = ''
 if ($SunbirdDir) {
     $sunbirdRoot = [IO.Path]::GetFullPath($SunbirdDir).TrimEnd('\') + '\'
 }
+$phoenixRootFull = ''
+if ($PhoenixRoot) {
+    $phoenixRootFull = [IO.Path]::GetFullPath($PhoenixRoot).TrimEnd('\') + '\'
+}
 
 $redirected = 0
 foreach ($file in $files) {
@@ -107,7 +176,8 @@ foreach ($file in $files) {
         if (-not $isSunbird -and $sunbirdRoot) {
             $isSunbird = $targetFull.StartsWith($sunbirdRoot, [StringComparison]::OrdinalIgnoreCase)
         }
-        if (-not $isSunbird) { continue }
+        $isPhoenix = $isSunbird -or ($phoenixRootFull -and $targetFull.StartsWith($phoenixRootFull, [StringComparison]::OrdinalIgnoreCase))
+        if (-not $isPhoenix) { continue }
 
         $key = $file
         if (-not $byPath.ContainsKey($key)) {
