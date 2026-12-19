@@ -62,7 +62,7 @@ fn base_view(theme: &str) -> View {
     v.discord_branch = "phoenix".into();
     v.discord_electron_detected = true;
     v.discord_phoenix_detected = true;
-    v.discord_clients = "Найдено: Discord Phoenix".into();
+    v.discord_clients = "Активен: Phoenix / Sunbird".into();
     v.discord_status_title = "droute активен".into();
     v.discord_status_detail = "Голос, видео и демонстрация экрана идут через VPN.".into();
     v.update_badge = "Обновления".into();
@@ -513,6 +513,22 @@ fn main() {
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "settings.png");
 
+    // Оба Discord установлены, но в строке состояния должна быть только
+    // активная ветка.
+    let mut view = base_view("black");
+    view.page = "home".into();
+    view.discord_branch = "electron".into();
+    view.discord_clients = "Активен: Electron (обычный)".into();
+    data.set_view(view.clone());
+    slint::platform::update_timers_and_animations();
+    save(&ui, &out, "home-discord-electron.png");
+
+    view.page = "settings".into();
+    view.settings_tab = "discord".into();
+    data.set_view(view);
+    slint::platform::update_timers_and_animations();
+    save(&ui, &out, "settings-discord-electron.png");
+
     let mut view = base_view("black");
     view.page = "settings".into();
     view.settings_tab = "updates".into();
@@ -582,5 +598,5 @@ fn main() {
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "diagnostics.png");
 
-    println!("Готово: {} снимков", 14);
+    println!("Готово: {} снимков", 16);
 }

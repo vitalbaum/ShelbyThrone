@@ -278,6 +278,26 @@ impl DiscordBranch {
     }
 }
 
+/// Короткая строка состояния Discord: только выбранная ветка, без списка
+/// всех найденных клиентов. «Активен» пишем только когда droute выбранной
+/// ветки действительно применён; иначе честно показываем выбор/переключение.
+pub fn discord_branch_summary(
+    active: bool,
+    switching: bool,
+    any_detected: bool,
+    branch: DiscordBranch,
+) -> String {
+    if !any_detected {
+        "Discord не найден".to_string()
+    } else if active {
+        format!("Активен: {}", branch.title())
+    } else if switching {
+        format!("Переключаю: {}", branch.title())
+    } else {
+        format!("Выбран: {}", branch.title())
+    }
+}
+
 impl Settings {
     /// Валидация по CONTRACT.md (порты 1024..65535, different, MTU 576..9000, порог 1..10).
     pub fn validate(&self) -> Result<(), String> {
@@ -915,7 +935,7 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::DiscordBranch;
+    use super::{discord_branch_summary, DiscordBranch};
 
     #[test]
     fn discord_branch_labels_name_regular_electron_and_keep_phoenix() {
@@ -924,5 +944,40 @@ mod tests {
         // Сохранённые настройки и внутренние ключи не меняются.
         assert_eq!(DiscordBranch::Electron.as_str(), "electron");
         assert_eq!(DiscordBranch::Phoenix.as_str(), "phoenix");
+    }
+
+    #[test]
+    fn active_discord_summary_names_only_the_selected_branch() {
+        assert_eq!(
+            discord_branch_summary(true, false, true, DiscordBranch::Phoenix),
+            "Активен: Phoenix / Sunbird"
+        );
+        assert_eq!(
+            discord_branch_summary(true, false, true, DiscordBranch::Electron),
+            "Активен: Electron (обычный)"
+        );
+    }
+
+    #[test]
+    fn discord_summary_never_lists_both_detected_clients() {
+        for branch in [DiscordBranch::Electron, DiscordBranch::Phoenix] {
+            let selected = branch.title();
+            assert_eq!(
+                discord_branch_summary(false, false, true, branch),
+                format!("Выбран: {selected}")
+            );
+            assert_eq!(
+                discord_branch_summary(false, true, true, branch),
+                format!("Переключаю: {selected}")
+            );
+            let label = discord_branch_summary(true, false, true, branch);
+            assert!(label.contains(selected));
+            assert!(!label.contains("Найдено"));
+            assert!(!label.contains(" · "));
+        }
+        assert_eq!(
+            discord_branch_summary(false, false, false, DiscordBranch::Phoenix),
+            "Discord не найден"
+        );
     }
 }

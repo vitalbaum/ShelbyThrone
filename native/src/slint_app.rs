@@ -1221,11 +1221,6 @@ impl Controller {
             .map(|c| c.label)
             .collect::<Vec<_>>()
             .join(" · ");
-        let discord_clients = if client_names.is_empty() {
-            "Discord не найден".to_string()
-        } else {
-            format!("Найдено: {client_names}")
-        };
         let electron_detected = clients
             .iter()
             .any(|c| c.kind == shelbythrone_lib::discord_droute::ClientKind::Electron);
@@ -1322,6 +1317,21 @@ impl Controller {
                 pending_detail,
             )
         };
+        // В строке состояния показываем только выбранную ветку. Даже если
+        // установлены оба Discord, список найденных клиентов здесь не нужен:
+        // пользователь должен видеть, какая ветка активна сейчас.
+        let discord_active = settings.discord_helper
+            && !self.discord_switching
+            && selected_detected
+            && !missing_resources
+            && pending.is_empty()
+            && !cleanup_pending;
+        let discord_clients = discord_branch_summary(
+            discord_active,
+            self.discord_switching,
+            !clients.is_empty(),
+            selected_branch,
+        );
 
         let app_state = self.update_states.get(&ComponentId::App);
         let app_info = app_state.and_then(|s| s.info.as_ref());
