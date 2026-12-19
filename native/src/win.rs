@@ -665,6 +665,23 @@ pub fn shell_execute_runas(_exe: &Path, _args: &str) -> Result<(), String> {
     Err("Перезапуск с правами администратора поддерживается только в Windows.".to_string())
 }
 
+/// Сбросить кэш DNS-клиента Windows (то же, что `ipconfig /flushdns`).
+/// Нужен после остановки VPN, чтобы приложения не получили адреса,
+/// разрешённые через уже выключенный туннель.
+#[cfg(windows)]
+pub fn flush_dns_cache() -> bool {
+    #[link(name = "dnsapi")]
+    unsafe extern "system" {
+        fn DnsFlushResolverCache() -> i32;
+    }
+    unsafe { DnsFlushResolverCache() != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn flush_dns_cache() -> bool {
+    false
+}
+
 /// Вывод `ipconfig /displaydns` — кэш DNS Windows (для сопоставления IP → домен в сканере).
 /// Запускается без консольного окна; при ошибке возвращается пустая строка.
 #[cfg(windows)]

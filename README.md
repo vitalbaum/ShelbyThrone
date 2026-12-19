@@ -21,7 +21,7 @@ VPN клиент для Windows, который просто работает: �
 
 ## Скачать
 
-Готовые сборки — в [Releases](../../releases/latest). В каждом релизе один архив с версией в имени — `ShelbyThrone_portable_<версия>.zip` (например, `ShelbyThrone_portable_1.1.3.zip`). Как запускать portable — в [README_PORTABLE.md](README_PORTABLE.md).
+Готовые сборки — в [Releases](../../releases/latest). В каждом релизе один архив с версией в имени — `ShelbyThrone_portable_<версия>.zip` (например, `ShelbyThrone_portable_1.1.4.zip`). Как запускать portable — в [README_PORTABLE.md](README_PORTABLE.md).
 
 ## Быстрый старт
 
@@ -40,6 +40,7 @@ Windows 10/11, 64 бита. Exe не подписан, SmartScreen может п
 - **Discord Phoenix, включая Sunbird** — поддерживается через droute 3.0.0-rc.2.
 - **Phoenix / Sunbird — отдельная тестовая ветка.** Она запускается только по явному выбору в тумблере и только если клиент уже установлен. ShelbyThrone не скачивает Discord и не выдаёт доступ к Phoenix.
 - Если Discord запущен в момент включения, ShelbyThrone ждёт его закрытия и применяет droute автоматически. Закрой Discord — больше ничего делать не нужно.
+- Пока droute установлен, его локальный SOCKS-помощник остаётся фоновым процессом при выходе из ShelbyThrone. Без VPN он пускает Discord напрямую — через роутерный VPN или обычное подключение, — поэтому выключение ShelbyThrone не оставляет Discord у закрытого порта. Выключение тумблера снимает droute и помощник после закрытия Discord.
 
 ![Настройки Discord](docs/screenshots/settings.png)
 

@@ -25,8 +25,9 @@ use shelbythrone_lib::win::{self, RunningProcess};
 
 slint::include_modules!();
 
-/// Один фоновый наблюдатель: если Discord был открыт в момент включения,
-/// дождётся его закрытия и применит droute без перезапуска ShelbyThrone.
+/// Один фоновый наблюдатель: если Discord был открыт в момент включения
+/// или выключения интеграции, дождётся его закрытия и сам применит
+/// (или снимет) droute без перезапуска ShelbyThrone.
 static DISCORD_WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn ensure_discord_apply_when_closed(state: Arc<AppState>) {
@@ -38,7 +39,7 @@ fn ensure_discord_apply_when_closed(state: Arc<AppState>) {
         .spawn(move || {
             loop {
                 let settings = state.current_settings();
-                if state.shutdown_started.load(Ordering::SeqCst) || !settings.discord_helper {
+                if state.shutdown_started.load(Ordering::SeqCst) {
                     break;
                 }
                 if state.discord_switching.load(Ordering::SeqCst) {
@@ -46,6 +47,15 @@ fn ensure_discord_apply_when_closed(state: Arc<AppState>) {
                     continue;
                 }
                 if shelbythrone_lib::discord_droute::discord_running() {
+                    if !settings.discord_helper {
+                        if shelbythrone_lib::discord_droute::any_integration_installed(
+                            &state.data_dir,
+                        ) {
+                            std::thread::sleep(Duration::from_secs(3));
+                            continue;
+                        }
+                        break;
+                    }
                     let selected_available =
                         shelbythrone_lib::discord_droute::branch_available(settings.discord_branch);
                     let pending = shelbythrone_lib::discord_droute::pending_clients(
@@ -64,6 +74,13 @@ fn ensure_discord_apply_when_closed(state: Arc<AppState>) {
                     }
                     std::thread::sleep(Duration::from_secs(3));
                     continue;
+                }
+                if !settings.discord_helper
+                    && !shelbythrone_lib::discord_droute::any_integration_installed(
+                        &state.data_dir,
+                    )
+                {
+                    break;
                 }
                 match state.apply_discord_helper_blocking() {
                     Ok(msg) => state.log("info", &format!("Discord / droute: {msg}")),
@@ -805,8 +822,11 @@ impl Controller {
                                 self.saved_seq += 1;
                             }
                         }
-                        if current.discord_helper
-                            && shelbythrone_lib::discord_droute::discord_running()
+                        if shelbythrone_lib::discord_droute::discord_running()
+                            && (current.discord_helper
+                                || shelbythrone_lib::discord_droute::any_integration_installed(
+                                    &self.state.data_dir,
+                                ))
                         {
                             ensure_discord_apply_when_closed(self.state.clone());
                         }
@@ -2706,7 +2726,10 @@ impl Controller {
                     "info",
                     &format!("Обновление {} подготовлено: перезапуск для установки", stage.version),
                 );
-                self.state.shutdown();
+                // Установщик заменит resources (включая exe помощника), поэтому
+                // здесь его останавливаем. Обычный выход, наоборот, оставляет
+                // помощник для уже пропатченного droute Discord.
+                self.state.shutdown_for_update();
                 self.quit_started = true;
                 self.tray_state = None;
                 let _ = self.ui.hide();
@@ -3000,12 +3023,15 @@ fn spawn_background_tasks(state: Arc<AppState>, skip_discord_bootstrap: bool) {
                     Ok(msg) => st.log("info", &format!("Discord / droute: {msg}")),
                     Err(e) => {
                         st.log("warn", &format!("Помощник Discord: {e}"));
-                        if st.current_settings().discord_helper
-                            && shelbythrone_lib::discord_droute::discord_running()
-                        {
-                            ensure_discord_apply_when_closed(st.clone());
-                        }
                     }
+                }
+                if shelbythrone_lib::discord_droute::discord_running()
+                    && (st.current_settings().discord_helper
+                        || shelbythrone_lib::discord_droute::any_integration_installed(
+                            &st.data_dir,
+                        ))
+                {
+                    ensure_discord_apply_when_closed(st.clone());
                 }
             });
     }

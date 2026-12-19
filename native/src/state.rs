@@ -492,6 +492,17 @@ impl AppState {
                 return Ok(msg);
             }
             let droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
+            if crate::discord_droute::any_integration_installed(&self.data_dir) {
+                // Снять патч не удалось (например, файл ещё занят). Нельзя
+                // останавливать помощник: иначе Discord снова останется с
+                // прокси на закрытый локальный порт.
+                let _ = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir);
+                let msg = format!(
+                    "{droute}; droute снять не удалось — SOCKS-помощник оставлен, чтобы Discord не потерял связь"
+                );
+                self.log("warn", &format!("Discord / droute: {msg}"));
+                return Err(msg);
+            }
             let relay = crate::discord_helper::disable(&self.data_dir, &self.resources_dir);
             let msg = format!("{droute}; {relay}");
             self.log("info", &format!("Discord / droute: {msg}"));
@@ -827,13 +838,24 @@ impl AppState {
                         &format!("Убраны осиротевшие ядра прошлого запуска: {}", killed.join(", ")),
                     );
                 }
-                let killed_helpers = crate::discord_helper::kill_orphan_helpers();
-                if killed_helpers > 0 {
-                    util::app_log(
-                        &data_dir,
-                        "warn",
-                        &format!("Убраны фоновые помощники Discord прошлого запуска: {killed_helpers}"),
-                    );
+                // SOCKS-помощник Discord — самостоятельный фоновый процесс:
+                // пока установлен droute, он должен переживать выход и
+                // перезапуск ShelbyThrone. Его нельзя считать осиротевшим:
+                // иначе Discord останется с патчем, указывающим на закрытый
+                // локальный порт. Если droute снят, помощник нам не нужен.
+                let keep_helper = crate::discord_helper::helper_required(
+                    state.current_settings().discord_helper,
+                    crate::discord_droute::any_integration_installed(&data_dir),
+                );
+                if !keep_helper {
+                    let killed_helpers = crate::discord_helper::kill_orphan_helpers();
+                    if killed_helpers > 0 {
+                        util::app_log(
+                            &data_dir,
+                            "warn",
+                            &format!("Убраны фоновые помощники Discord прошлого запуска: {killed_helpers}"),
+                        );
+                    }
                 }
                 if is_admin {
                     let removed = crate::win::remove_stale_tun_adapters();
@@ -1062,6 +1084,12 @@ impl AppState {
     }
 
     pub fn stop_core_locked(&self, set_stopped: bool) -> Result<(), String> {
+        let was_active = {
+            let inner = self.lock_inner();
+            inner.runtime.phase.is_active()
+                || inner.runtime.sing_box.is_some()
+                || inner.runtime.xray.is_some()
+        };
         {
             let mut inner = self.lock_inner();
             inner.runtime.phase = CorePhase::Stopping;
@@ -1081,6 +1109,14 @@ impl AppState {
         kill_children(&mut sb, &mut xr);
         if applied && was_tun {
             restore_err = self.restore_proxy_after_core();
+        }
+        // После остановки VPN Windows ещё какое-то время отдаёт приложениям
+        // адреса, полученные через VPN-DNS. Они могут быть недоступны или
+        // медленны через другой VPN (например, роутерный). Сбрасываем только
+        // кэш системного резолвера: активные соединения и данные приложений
+        // это не затрагивает.
+        if was_active && crate::win::flush_dns_cache() {
+            self.log("info", "DNS-кэш Windows сброшен после остановки ядра");
         }
         {
             let mut inner = self.lock_inner();
@@ -1522,17 +1558,52 @@ impl AppState {
         res
     }
 
-    /// Полная остановка (выход из приложения).
-    pub fn shutdown(&self) {
+    fn shutdown_inner(&self, for_update: bool) {
         if self.shutdown_started.swap(true, Ordering::SeqCst) {
             return;
         }
         let _op = self.lock_op();
         let _ = self.stop_core_locked(true);
-        // SOCKS-помощник Discord живёт отдельным процессом и раньше переживал
-        // выход из ShelbyThrone. Теперь выход всегда забирает его с собой.
-        crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
+        if for_update {
+            // Установщик обновления заменяет resources вместе с exe помощника,
+            // поэтому на время обновления его нужно остановить. Новая версия
+            // ShelbyThrone при запуске снова поднимет помощник.
+            crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
+        } else {
+            let settings = self.current_settings();
+            let droute_installed =
+                crate::discord_droute::any_integration_installed(&self.data_dir);
+            if crate::discord_helper::helper_required(settings.discord_helper, droute_installed) {
+                // Выход из GUI не должен ломать Discord: droute уже внедрён в
+                // клиент и смотрит на 127.0.0.1:20810. Оставляем помощник живым
+                // и при выключенном ядре он пускает трафик напрямую — через
+                // роутерный VPN или обычное подключение. Помощник также
+                // автозапустится при следующем входе в Windows.
+                match crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir) {
+                    Ok(_) => self.log(
+                        "info",
+                        "SOCKS-помощник Discord оставлен работать после выхода (без VPN он пускает трафик напрямую)",
+                    ),
+                    Err(e) => self.log(
+                        "warn",
+                        &format!("Не удалось оставить SOCKS-помощник Discord: {e}"),
+                    ),
+                }
+            } else {
+                crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
+            }
+        }
         self.log("info", "ShelbyThrone завершает работу");
+    }
+
+    /// Полная остановка (выход из приложения).
+    pub fn shutdown(&self) {
+        self.shutdown_inner(false);
+    }
+
+    /// Остановка перед заменой exe/resources установщиком обновления.
+    pub fn shutdown_for_update(&self) {
+        self.shutdown_inner(true);
     }
 
     // -----------------------------------------------------------------------

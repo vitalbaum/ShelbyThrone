@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(700);
 const VPN_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+/// Кэш DNS для UDP-ассоциации. Не вечный: после смены VPN/DNS ответ может
+/// устареть, а WinAPI-кэш мог уже очистить основной процесс.
+const DIRECT_DNS_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 enum Target {
@@ -408,6 +411,35 @@ fn resolve_direct(target: &Target) -> Option<SocketAddr> {
     }
 }
 
+fn resolve_direct_cached(
+    target: &Target,
+    cache: &mut HashMap<(String, u16), (SocketAddr, Instant)>,
+    now: Instant,
+) -> SocketAddr {
+    let unspecified = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+    match target {
+        Target::Domain(host, port) => {
+            let key = (host.clone(), *port);
+            if let Some((addr, expires)) = cache.get(&key) {
+                if *expires > now {
+                    return *addr;
+                }
+            }
+            cache.remove(&key);
+            match resolve_direct(target) {
+                Some(addr) => {
+                    cache.insert(key, (addr, now + DIRECT_DNS_TTL));
+                    addr
+                }
+                // Ошибку DNS не запоминаем: иначе после возврата сети или
+                // смены VPN голос останется без адреса до перезапуска Discord.
+                None => unspecified,
+            }
+        }
+        Target::Ip(_) => resolve_direct(target).unwrap_or(unspecified),
+    }
+}
+
 fn handle_udp_associate(
     mut control: TcpStream,
     vpn: SocketAddr,
@@ -442,7 +474,7 @@ fn handle_udp_associate(
     let mut client_addr: Option<SocketAddr> = None;
     let mut vpn_udp: Option<VpnUdp> = None;
     let mut last_vpn_attempt = Instant::now() - Duration::from_secs(10);
-    let mut dns_cache: HashMap<(String, u16), SocketAddr> = HashMap::new();
+    let mut dns_cache: HashMap<(String, u16), (SocketAddr, Instant)> = HashMap::new();
     let mut buf = [0u8; 65535];
     let mut out = [0u8; 65535];
 
@@ -455,6 +487,7 @@ fn handle_udp_associate(
             if let Ok(v) = establish_vpn_udp(vpn) {
                 logger.info("udp vpn on");
                 vpn_udp = Some(v);
+                dns_cache.clear();
             }
         }
         let mut vpn_lost = false;
@@ -466,6 +499,9 @@ fn handle_udp_associate(
         if vpn_lost {
             logger.info("udp vpn off");
             vpn_udp = None;
+            // При выходе из VPN сразу берём адреса у DNS текущего маршрута,
+            // а не используем ответы, полученные через выключенный туннель.
+            dns_cache.clear();
         }
 
         // Клиент -> SOCKS5 UDP.
@@ -493,12 +529,7 @@ fn handle_udp_associate(
                 continue;
             }
             if let Some((target, start)) = parse_udp_target(datagram) {
-                let dest = match &target {
-                    Target::Domain(h, p) => *dns_cache.entry((h.clone(), *p)).or_insert_with(|| {
-                        resolve_direct(&target).unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
-                    }),
-                    Target::Ip(_) => resolve_direct(&target).unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
-                };
+                let dest = resolve_direct_cached(&target, &mut dns_cache, Instant::now());
                 if dest.ip() != IpAddr::V4(Ipv4Addr::UNSPECIFIED) {
                     let _ = direct_sock.send_to(&datagram[start..], dest);
                 }
@@ -527,4 +558,37 @@ fn handle_udp_associate(
         thread::sleep(Duration::from_millis(4));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_dns_cache_is_not_used_after_vpn_switch() {
+        let mut cache = HashMap::new();
+        let target = Target::Domain("localhost".to_string(), 443);
+        let now = Instant::now();
+        let stale = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 9), 443));
+        cache.insert(
+            ("localhost".to_string(), 443),
+            (stale, now + Duration::from_millis(1)),
+        );
+
+        let fresh = resolve_direct_cached(&target, &mut cache, now + DIRECT_DNS_TTL);
+        assert_ne!(
+            fresh, stale,
+            "просроченный адрес из старого VPN не должен использоваться"
+        );
+        let (cached, expires) = cache
+            .get(&("localhost".to_string(), 443))
+            .expect("новый адрес закэширован");
+        assert_eq!(*cached, fresh);
+        assert!(*expires > now + DIRECT_DNS_TTL);
+        assert_eq!(
+            resolve_direct_cached(&target, &mut cache, now + DIRECT_DNS_TTL),
+            fresh,
+            "свежий адрес переиспользуется до истечения TTL"
+        );
+    }
 }

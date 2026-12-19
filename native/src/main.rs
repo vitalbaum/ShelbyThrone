@@ -93,7 +93,12 @@ fn main() {
         let data = shelbythrone_lib::paths::resolve_data_dir();
         let resources = shelbythrone_lib::paths::resolve_resources_dir();
         let settings = shelbythrone_lib::store::load_settings(&data);
-        if settings.discord_helper {
+        let droute_installed =
+            shelbythrone_lib::discord_droute::any_integration_installed(&data);
+        if shelbythrone_lib::discord_helper::helper_required(
+            settings.discord_helper,
+            droute_installed,
+        ) {
             let _ = shelbythrone_lib::discord_helper::ensure(&settings, &data, &resources);
         }
         return;

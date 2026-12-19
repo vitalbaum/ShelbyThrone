@@ -118,6 +118,15 @@ fn proxy_txt(port: u16) -> String {
     format!("SOCKS5_PROXY_ADDRESS=127.0.0.1\nSOCKS5_PROXY_PORT={port}\n")
 }
 
+/// Нужно ли поднимать локальный SOCKS-помощник. Пока droute внедрён в
+/// Discord, помощник обязан существовать независимо от тумблера и от того,
+/// открыто ли окно ShelbyThrone: иначе Weave получит `connection refused`
+/// на 127.0.0.1:20810. При выключенном VPN помощник сам пускает трафик
+/// напрямую, поэтому дружит с роутерным VPN и другими способами выхода.
+pub fn helper_required(setting_enabled: bool, droute_installed: bool) -> bool {
+    setting_enabled || droute_installed
+}
+
 /// Установить/обновить force-proxy и proxy.txt в папки обычного Discord.
 pub fn install(settings: &Settings) -> InstallReport {
     let port = ports(settings).0;
@@ -396,5 +405,18 @@ mod tests {
         assert!(helper != 20810 && helper != 20811);
         assert!(vpn != 20810 && vpn != 20811);
         assert_eq!(vpn, helper + 1);
+    }
+
+    #[test]
+    fn helper_stays_required_while_droute_is_installed() {
+        // Тумблер выключен, но droute ещё не снят (например, Discord был
+        // открыт при выключении): помощник должен работать, иначе Discord
+        // останется с прокси на закрытый порт.
+        assert!(helper_required(false, true));
+        // Обычный включённый режим.
+        assert!(helper_required(true, true));
+        assert!(helper_required(true, false));
+        // Интеграции нет — держать фоновый порт незачем.
+        assert!(!helper_required(false, false));
     }
 }
