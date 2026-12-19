@@ -163,6 +163,9 @@ pub struct AppState {
     /// Выход может быть запрошен одновременно крестиком, треем и `run()`.
     /// Тяжёлую остановку выполняем ровно один раз.
     pub shutdown_started: AtomicBool,
+    /// Идёт выбор ветки Discord: в это время фоновый наблюдатель не должен
+    /// применять droute самостоятельно, пока мы сами закрываем и запускаем Discord.
+    pub discord_switching: AtomicBool,
     /// Кэш списка правил: не читает файлы на каждый кадр/опрос.
     pub rule_sets_cache: Mutex<(u64, Vec<RuleSetInfo>)>,
 }
@@ -473,6 +476,7 @@ impl AppState {
                 &self.resources_dir,
                 relay_port,
                 &self.data_dir,
+                settings.discord_branch,
             )?;
             let msg = format!("{relay}; {droute}");
             self.log("info", &format!("Discord / droute: {msg}"));
@@ -492,6 +496,99 @@ impl AppState {
             let msg = format!("{droute}; {relay}");
             self.log("info", &format!("Discord / droute: {msg}"));
             Ok(msg)
+        }
+    }
+
+    fn set_discord_branch_setting(&self, branch: DiscordBranch) -> Result<(), String> {
+        let mut inner = self.lock_inner();
+        if inner.settings.discord_branch == branch {
+            return Ok(());
+        }
+        inner.settings.discord_branch = branch;
+        self.save_settings_locked(&inner)
+    }
+
+    /// Сохранить выбор ветки Discord и применить его. Если Discord был открыт,
+    /// ShelbyThrone сам закроет его, заменит интеграцию droute и запустит
+    /// выбранный клиент снова. При ошибке возвращаем прежнюю ветку.
+    pub fn switch_discord_branch_blocking(&self, next: Settings) -> Result<String, String> {
+        if self.discord_switching.swap(true, Ordering::SeqCst) {
+            return Err("Переключение Discord уже выполняется.".to_string());
+        }
+        let result = self.switch_discord_branch_inner(next);
+        self.discord_switching.store(false, Ordering::SeqCst);
+        match &result {
+            Ok(msg) => self.log("info", &format!("Discord: {msg}")),
+            Err(e) => self.log("warn", &format!("Discord: {e}")),
+        }
+        result
+    }
+
+    fn switch_discord_branch_inner(&self, next: Settings) -> Result<String, String> {
+        let previous = self.current_settings();
+        let old_branch = previous.discord_branch;
+        let branch = next.discord_branch;
+        let enabled = next.discord_helper;
+        // update_settings сохраняет все поля, перезапускает ядро при смене
+        // сетевых настроек и сам применяет droute, когда Discord закрыт.
+        self.update_settings(next)?;
+        if !enabled {
+            return Ok(format!(
+                "Выбрано: {}. «Discord через VPN» выключен — выбор сохранён.",
+                branch.title()
+            ));
+        }
+        let settings = self.current_settings();
+        let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
+        let (relay_port, _) = crate::discord_helper::ports(&settings);
+        let resources = &self.resources_dir;
+        let data = &self.data_dir;
+
+        if !crate::discord_droute::discord_running() {
+            let msg = crate::discord_droute::apply(resources, relay_port, data, branch)?;
+            return Ok(format!("{relay}; {msg}"));
+        }
+
+        // Запоминаем, какой именно клиент был открыт (Stable/PTB/Canary),
+        // чтобы после смены ветки запустить его же.
+        let running_paths = crate::discord_droute::running_client_paths();
+        crate::discord_droute::close_discord_blocking()
+            .map_err(|e| format!("не удалось закрыть Discord для смены ветки: {e}"))?;
+
+        match crate::discord_droute::apply(resources, relay_port, data, branch) {
+            Ok(msg) => {
+                if let Err(e) = crate::discord_droute::launch_branch(branch, &running_paths) {
+                    // Интеграция уже новая, но запустить её не удалось. Возвращаем
+                    // прежнюю ветку и снова открываем её, чтобы пользователь не
+                    // остался без Discord.
+                    let rollback = crate::discord_droute::apply(resources, relay_port, data, old_branch);
+                    if rollback.is_ok() {
+                        let _ = self.set_discord_branch_setting(old_branch);
+                    }
+                    let _ = crate::discord_droute::launch_branch(old_branch, &running_paths);
+                    return Err(format!(
+                        "droute применён, но Discord не запустился: {e}.{}",
+                        if rollback.is_ok() { " Прежняя ветка восстановлена." } else { "" }
+                    ));
+                }
+                Ok(format!(
+                    "{relay}; {msg}; Discord перезапущен — {}",
+                    branch.title()
+                ))
+            }
+            Err(e) => {
+                let rollback = crate::discord_droute::apply(resources, relay_port, data, old_branch);
+                if rollback.is_ok() {
+                    let _ = self.set_discord_branch_setting(old_branch);
+                }
+                let relaunch = crate::discord_droute::launch_branch(old_branch, &running_paths);
+                let restore = match (rollback, relaunch) {
+                    (Ok(_), Ok(())) => " Прежняя ветка и Discord восстановлены.",
+                    (Ok(_), Err(_)) => " Прежняя ветка восстановлена, но Discord не запустился автоматически.",
+                    _ => "",
+                };
+                Err(format!("не удалось применить {}: {e}.{restore}", branch.title()))
+            }
         }
     }
 
@@ -659,6 +756,7 @@ impl AppState {
         inner: Mutex::new(inner),
         op_lock: Mutex::new(()),
         shutdown_started: AtomicBool::new(false),
+        discord_switching: AtomicBool::new(false),
         rule_sets_cache: Mutex::new((u64::MAX, Vec::new())),
     });
         {

@@ -275,6 +275,24 @@ foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
             .collect()
     }
 
+    /// PID процессов, исполняемый файл которых лежит в одной из переданных
+    /// папок. Нужен для закрытия всех процессов Discord (включая вспомогательные
+    /// и Sunbird), а не только процесса с именем Discord.exe.
+    pub fn process_ids_under_dirs(dirs: &[std::path::PathBuf]) -> Vec<u32> {
+        if dirs.is_empty() {
+            return Vec::new();
+        }
+        snapshot_processes()
+            .into_iter()
+            .filter_map(|(pid, _)| {
+                let path = process_path(pid)?;
+                dirs.iter()
+                    .any(|dir| path_in_dir(&path, &dir.to_string_lossy()))
+                    .then_some(pid)
+            })
+            .collect()
+    }
+
     fn normalize_path(p: &str) -> String {
         let mut s = p.replace('/', "\\").to_lowercase();
         // std::fs::canonicalize на Windows возвращает verbatim-путь с префиксом
@@ -583,6 +601,9 @@ mod imp {
         Vec::new()
     }
     pub fn process_ids_named(_name: &str) -> Vec<u32> {
+        Vec::new()
+    }
+    pub fn process_ids_under_dirs(_dirs: &[std::path::PathBuf]) -> Vec<u32> {
         Vec::new()
     }
     pub fn terminate_pid(_pid: u32) -> bool {

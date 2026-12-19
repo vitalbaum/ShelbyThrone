@@ -455,6 +455,35 @@ export component DiscordSettingsCard inherits Card {
                 wrap: word-wrap; horizontal-stretch: 1;
             }
         }
+        Rectangle { height: 14px; background: transparent; }
+        Text {
+            text: "Какой Discord подключать";
+            font-family: "Inter"; font-size: 11.5px; font-weight: 600; color: Theme.ink;
+        }
+        Text {
+            text: "Electron и Phoenix / Sunbird — разные компоненты droute. Одновременно включается только выбранная ветка.";
+            font-family: "Inter"; font-size: 10.5px; color: Theme.muted;
+            wrap: word-wrap; line-height-factor: 1.18;
+        }
+        Rectangle { height: 8px; background: transparent; }
+        HorizontalLayout {
+            spacing: 8px;
+            SegmentButton {
+                label: "Electron";
+                has-icon: false;
+                active: Data.view.discord-branch == "electron";
+                enabled: Data.view.discord-electron-detected;
+                clicked => { Actions.act("discord-branch", "electron"); }
+            }
+            SegmentButton {
+                label: "Phoenix / Sunbird";
+                has-icon: false;
+                active: Data.view.discord-branch == "phoenix";
+                enabled: Data.view.discord-phoenix-detected;
+                clicked => { Actions.act("discord-branch", "phoenix"); }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+        }
         Rectangle { height: 10px; background: transparent; }
         Rectangle {
             min-height: 56px;
@@ -484,7 +513,7 @@ export component DiscordSettingsCard inherits Card {
             }
         }
         Rectangle { height: 13px; background: transparent; }
-        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. Выключите его, чтобы Discord снова подчинялся общим правилам маршрутизации. Работает с обычным Discord, PTB, Canary и Discord Phoenix; выбирать клиент не нужно."; }
+        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. Выключите его, чтобы Discord снова подчинялся общим правилам. Если Discord был открыт, после выбора ShelbyThrone сам закроет его, применит droute выбранной ветки и запустит Discord снова. Нажмите выбранную ветку ещё раз, чтобы переустановить droute и перезапустить Discord."; }
     }
 }
 

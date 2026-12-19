@@ -100,6 +100,7 @@ pub struct UpdateInfo {
     pub notes: String,
 }
 
+#[derive(Debug, Clone)]
 struct Asset {
     name: String,
     url: String,
@@ -311,7 +312,12 @@ fn asset_for(id: ComponentId, release: &Release) -> Option<Asset> {
         })
     };
     match id {
-        ComponentId::App => pick("ShelbyThrone_portable.zip"),
+        ComponentId::App => pick("ShelbyThrone_portable.zip").or_else(|| {
+            // В релизных архивах имя часто содержит версию. Старый updater
+            // искал только файл без версии, поэтому поддерживаем оба варианта.
+            let version = release.tag.trim_start_matches('v');
+            pick(&format!("ShelbyThrone_portable_{version}.zip"))
+        }),
         ComponentId::Xray => pick("Xray-windows-64.zip"),
         ComponentId::DrouteElectron | ComponentId::DroutePhoenix => {
             let a = pick("droute.zip")?;
@@ -867,6 +873,36 @@ mod tests {
         assert!(!version_is_newer(Some("3.0.0-rc.2"), "3.0.0-rc.2"));
         assert!(version_is_newer(Some("3.0.0-rc.2"), "3.0.0"));
         assert!(!version_is_newer(Some("3.0.0"), "3.0.0-rc.2"));
+    }
+
+    #[test]
+    fn app_update_accepts_versioned_portable_archive() {
+        let release = Release {
+            tag: "v1.1.1".to_string(),
+            url: "https://github.com/vitalbaum/ShelbyThrone/releases/tag/v1.1.1".to_string(),
+            body: String::new(),
+            prerelease: false,
+            assets: vec![Asset {
+                name: "ShelbyThrone_portable_1.1.1.zip".to_string(),
+                url: "https://example.test/ShelbyThrone_portable_1.1.1.zip".to_string(),
+                size: 123,
+                sha256: "a".repeat(64),
+            }],
+        };
+        let asset = asset_for(ComponentId::App, &release).expect("архив с версией в имени");
+        assert_eq!(asset.name, "ShelbyThrone_portable_1.1.1.zip");
+
+        let canonical = Release {
+            assets: vec![Asset {
+                name: "ShelbyThrone_portable.zip".to_string(),
+                ..release.assets[0].clone()
+            }],
+            ..release
+        };
+        assert_eq!(
+            asset_for(ComponentId::App, &canonical).expect("архив без версии").name,
+            "ShelbyThrone_portable.zip"
+        );
     }
 
     #[test]

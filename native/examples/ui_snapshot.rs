@@ -21,7 +21,7 @@ fn base_view(theme: &str) -> View {
     let mut v = View::default();
     v.appearance = theme.into();
     v.page = "home".into();
-    v.version = "1.1.0".into();
+    v.version = "1.1.1".into();
     v.is_connected = true;
     v.phase = "running".into();
     v.secure_label = "ЗАЩИЩЕНО".into();
@@ -60,6 +60,8 @@ fn base_view(theme: &str) -> View {
     v.active_lists = "Правила не используются".into();
     v.discord_enabled = true;
     v.discord_branch = "phoenix".into();
+    v.discord_electron_detected = true;
+    v.discord_phoenix_detected = true;
     v.discord_clients = "Найдено: Discord Phoenix".into();
     v.discord_status_title = "droute активен".into();
     v.discord_status_detail = "Голос, видео и демонстрация экрана идут через VPN.".into();
@@ -70,10 +72,10 @@ fn base_view(theme: &str) -> View {
     v.auto_switch = true;
     v.auto_connect = false;
     v.save_state = "".into();
-    v.app_version = "1.1.0".into();
-    v.app_latest = "1.1.0".into();
+    v.app_version = "1.1.1".into();
+    v.app_latest = "1.1.1".into();
     v.app_checked = true;
-    v.app_status = "Установлена 1.1.0 · актуальная версия".into();
+    v.app_status = "Установлена 1.1.1 · актуальная версия".into();
     v
 }
 

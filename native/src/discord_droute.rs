@@ -16,8 +16,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::models::DiscordBranch;
 use crate::updates;
 use crate::util;
 use crate::win;
@@ -323,16 +324,39 @@ pub fn detected_clients() -> Vec<DetectedClient> {
     out
 }
 
-/// Клиенты, для которых droute ещё не установлен.
-pub fn pending_clients() -> Vec<&'static str> {
+/// Клиенты выбранной ветки, для которых droute ещё не установлен.
+pub fn pending_clients(branch: DiscordBranch) -> Vec<&'static str> {
     detected_clients()
         .into_iter()
-        .filter(|client| match client.kind {
-            ClientKind::Electron => !electron_root_is_patched(&client.root),
-            ClientKind::Phoenix => !phoenix_root_installed(&client.root),
+        .filter(|client| {
+            let is_selected = matches!(
+                (branch, client.kind),
+                (DiscordBranch::Electron, ClientKind::Electron)
+                    | (DiscordBranch::Phoenix, ClientKind::Phoenix)
+            );
+            is_selected
+                && match client.kind {
+                    ClientKind::Electron => !electron_root_is_patched(&client.root),
+                    ClientKind::Phoenix => !phoenix_root_installed(&client.root),
+                }
         })
         .map(|client| client.label)
         .collect()
+}
+
+/// Установлен ли droute для ветки, которая сейчас не выбрана. Его нужно
+/// снять перед переключением, иначе ярлыки продолжат запускать старый клиент.
+pub fn other_branch_installed(branch: DiscordBranch, data_dir: &Path) -> bool {
+    match branch {
+        DiscordBranch::Electron => {
+            integration_installed()
+                || shortcut_backup_path(data_dir).is_file()
+                || links_path(data_dir).is_file()
+        }
+        DiscordBranch::Phoenix => electron_roots()
+            .iter()
+            .any(|(root, _)| electron_root_is_patched(root)),
+    }
 }
 
 pub fn discord_running() -> bool {
@@ -721,11 +745,211 @@ fn uninstall_phoenix(resources_dir: &Path, data_dir: &Path) -> Vec<String> {
     errors
 }
 
-/// Настроить droute сразу для всех найденных клиентов. Relay уже должен быть запущен.
+fn electron_exe_in_root(root: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else { return None };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if !p.is_dir() || !(name == "app" || name.starts_with("app-")) || is_phoenix_app_dir(&p) {
+            continue;
+        }
+        for exe_name in ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"] {
+            let exe = p.join(exe_name);
+            if exe.is_file() {
+                let modified = exe
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                candidates.push((modified, exe));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, path)| path)
+}
+
+fn path_is_inside(path: &Path, root: &Path) -> bool {
+    let normalize = |p: &Path| {
+        fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+    };
+    let file = normalize(path);
+    let mut dir = normalize(root);
+    if !dir.ends_with('\\') {
+        dir.push('\\');
+    }
+    file.starts_with(&dir)
+}
+
+/// Путь к запущенному основному процессу Discord. Нужен, чтобы после выбора
+/// Electron перезапустить именно ту ветку (Stable/PTB/Canary), которая была
+/// открыта у пользователя.
+pub fn running_client_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for name in ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"] {
+        for pid in win::process_ids_named(name) {
+            let Some(path) = win::process_path(pid) else { continue };
+            let path = PathBuf::from(path);
+            if !out.iter().any(|p: &PathBuf| p == &path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+fn discord_roots_for_close() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = detected_clients().into_iter().map(|c| c.root).collect();
+    if let Some(base) = local_appdata() {
+        let sunbird = base.join("Sunbird");
+        if sunbird.is_dir() {
+            roots.push(sunbird);
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn live_discord_pids(roots: &[PathBuf]) -> Vec<u32> {
+    let mut pids = win::process_ids_under_dirs(roots);
+    for name in [
+        "Discord.exe",
+        "DiscordPTB.exe",
+        "DiscordCanary.exe",
+        "Sunbird.exe",
+    ] {
+        pids.extend(win::process_ids_named(name));
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+#[cfg(windows)]
+fn request_discord_close(pid: u32, force: bool) {
+    let mut cmd = Command::new("taskkill.exe");
+    cmd.args(["/PID", &pid.to_string(), "/T"]);
+    if force {
+        cmd.arg("/F");
+    }
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    util::apply_no_window(&mut cmd);
+    let _ = cmd.status();
+}
+
+/// Закрыть все процессы установленного Discord (включая Phoenix/Sunbird и
+/// вспомогательные процессы), чтобы droute мог заменить свои файлы. Сначала
+/// просим приложения закрыться штатно, затем ждём и только потом завершаем
+/// оставшиеся процессы принудительно.
+pub fn close_discord_blocking() -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let roots = discord_roots_for_close();
+        let initial = live_discord_pids(&roots);
+        if initial.is_empty() {
+            return Ok(());
+        }
+        for pid in &initial {
+            request_discord_close(*pid, false);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let remaining = live_discord_pids(&roots);
+            if remaining.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                for pid in &remaining {
+                    request_discord_close(*pid, true);
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = live_discord_pids(&roots);
+            if remaining.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "не удалось закрыть Discord (остались процессы: {:?})",
+                    remaining
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+}
+
+fn spawn_client(exe: &Path, current_dir: Option<&Path>) -> Result<(), String> {
+    let mut cmd = Command::new(exe);
+    if let Some(dir) = current_dir {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("не удалось запустить {}: {e}", exe.display()))
+}
+
+/// Запустить выбранный клиент. Electron запускается напрямую (droute уже
+/// встроен в его version.dll), Phoenix — только через drun.exe, который
+/// подгружает droute.dll и weave_proxy.dll при старте.
+pub fn launch_branch(branch: DiscordBranch, preferred_paths: &[PathBuf]) -> Result<(), String> {
+    match branch {
+        DiscordBranch::Electron => {
+            let roots = electron_roots();
+            if roots.is_empty() {
+                return Err("Discord Electron не найден — запускать нечего.".to_string());
+            }
+            let preferred = preferred_paths.iter().find(|path| {
+                path.is_file()
+                    && roots
+                        .iter()
+                        .any(|(root, _)| path_is_inside(path, root))
+            });
+            let target = preferred
+                .cloned()
+                .or_else(|| roots.iter().find_map(|(root, _)| electron_exe_in_root(root)))
+                .ok_or_else(|| "Не найден исполняемый файл Discord Electron.".to_string())?;
+            spawn_client(&target, target.parent())
+        }
+        DiscordBranch::Phoenix => {
+            let Some(base) = local_appdata() else {
+                return Err("Не найдена папка LocalAppData для запуска Phoenix.".to_string());
+            };
+            let launcher = base.join("droute").join("drun.exe");
+            if !launcher.is_file() {
+                return Err("Не найден drun.exe для запуска Discord Phoenix.".to_string());
+            }
+            spawn_client(&launcher, launcher.parent())
+        }
+    }
+}
+
+/// Настроить droute только для выбранной пользователем ветки Discord.
+///
+/// Electron и Phoenix имеют разные бинарники droute и разные способы установки.
+/// Одновременно их ставить нельзя: Phoenix 3 подменяет ярлыки и запускает
+/// Phoenix даже у пользователей обычного Discord. Поэтому невыбранная ветка
+/// снимается перед установкой выбранной.
 pub fn apply(
     resources_dir: &Path,
     relay_port: u16,
     data_dir: &Path,
+    branch: DiscordBranch,
 ) -> Result<String, String> {
     // Старый force-proxy мог быть установлен прошлой версией ShelbyThrone.
     let legacy = crate::discord_helper::cleanup_legacy();
@@ -735,73 +959,104 @@ pub fn apply(
     }
     let electron = electron_roots();
     let phoenix_root = primary_phoenix_root();
-    if electron.is_empty() && phoenix_root.is_none() {
-        parts.push("Discord не найден — droute пока не нужен".to_string());
+    let selected_found = match branch {
+        DiscordBranch::Electron => !electron.is_empty(),
+        DiscordBranch::Phoenix => phoenix_root.is_some(),
+    };
+    if !selected_found {
+        parts.push(format!(
+            "Discord {} не найден — droute для этой ветки не нужен",
+            branch.title()
+        ));
         return Ok(parts.join("; "));
-    }
-
-    // droute 3.x умеет запускать Phoenix только из каталога phoenix-<version>.
-    // Для раскладки Sunbird app делаем прозрачный junction (это можно и при
-    // открытом клиенте — файлы клиента не меняются).
-    let mut phoenix_ready = phoenix_root.is_some();
-    if let Some(root) = &phoenix_root {
-        if let Err(e) = ensure_phoenix_compatible(root, data_dir) {
-            parts.push(format!("Phoenix: {e}"));
-            phoenix_ready = false;
-        }
     }
 
     if discord_running() {
         // Обновлять адрес прокси и настройки безопасно и для запущенного
         // клиента. Патч, которого ещё нет, поставим после его закрытия.
-        if !electron.is_empty() {
-            if let Err(e) = configure_electron(resources_dir, relay_port) {
-                parts.push(format!("адрес прокси Discord: {e}"));
+        match branch {
+            DiscordBranch::Electron => {
+                if let Err(e) = configure_electron(resources_dir, relay_port) {
+                    parts.push(format!("адрес прокси Electron: {e}"));
+                }
             }
-        }
-        if phoenix_ready {
-            if let Some(root) = &phoenix_root {
-                if let Err(e) = configure_phoenix(resources_dir, root, relay_port) {
-                    parts.push(format!("адрес прокси Phoenix: {e}"));
+            DiscordBranch::Phoenix => {
+                if let Some(root) = &phoenix_root {
+                    if let Err(e) = configure_phoenix(resources_dir, root, relay_port) {
+                        parts.push(format!("адрес прокси Phoenix: {e}"));
+                    }
                 }
             }
         }
-        let pending = pending_clients();
-        if pending.is_empty() {
+        let pending = pending_clients(branch);
+        let other = other_branch_installed(branch, data_dir);
+        if pending.is_empty() && !other {
             parts.insert(0, "droute настроен, адрес прокси обновлён".to_string());
             return Ok(parts.join("; "));
         }
+        let mut waiting = pending.join(", ");
+        if other {
+            if !waiting.is_empty() {
+                waiting.push_str(", ");
+            }
+            waiting.push_str("очистка другой ветки droute");
+        }
         return Err(format!(
-            "Discord запущен. Закройте его — droute настроит клиенты автоматически. Ожидают: {}",
-            pending.join(", ")
+            "Discord запущен. Закройте его — droute настроит выбранную ветку автоматически. Ожидают: {waiting}"
         ));
     }
 
+    // Убираем интеграцию невыбранной ветки. Electron -> Phoenix требует
+    // восстановить ярлыки, снятые Phoenix; Phoenix -> Electron — удалить
+    // глобальные файлы droute 3.x.
     let mut errors = Vec::new();
-    let mut installed = 0usize;
-    if !electron.is_empty() {
-        let (count, errs) = install_electron(resources_dir, relay_port);
-        installed += count;
-        errors.extend(errs);
-    }
-    if phoenix_ready {
-        if let Some(root) = &phoenix_root {
-            match install_phoenix(resources_dir, root, relay_port, data_dir) {
-                Ok(count) => installed += count,
-                Err(e) => errors.push(format!("Phoenix: {e}")),
+    let other_installed = other_branch_installed(branch, data_dir);
+    if other_installed {
+        match branch {
+            DiscordBranch::Electron => {
+                errors.extend(uninstall_phoenix(resources_dir, data_dir));
+                parts.push("droute прежней ветки Phoenix удалён".to_string());
+            }
+            DiscordBranch::Phoenix => {
+                errors.extend(uninstall_electron(resources_dir));
+                parts.push("droute прежней ветки Electron удалён".to_string());
             }
         }
     }
 
-    let pending = pending_clients();
+    let mut installed = 0usize;
+    match branch {
+        DiscordBranch::Electron => {
+            let (count, errs) = install_electron(resources_dir, relay_port);
+            installed += count;
+            errors.extend(errs);
+        }
+        DiscordBranch::Phoenix => {
+            if let Some(root) = &phoenix_root {
+                match install_phoenix(resources_dir, root, relay_port, data_dir) {
+                    Ok(count) => installed += count,
+                    Err(e) => errors.push(format!("Phoenix: {e}")),
+                }
+            }
+        }
+    }
+
+    let pending = pending_clients(branch);
     if pending.is_empty() {
-        parts.insert(0, format!("droute настроен для всех найденных клиентов: {installed}"));
+        parts.insert(
+            0,
+            format!(
+                "droute настроен для выбранной ветки {}: {installed}",
+                branch.title()
+            ),
+        );
         Ok(parts.join("; "))
     } else if installed == 0 && !errors.is_empty() {
         Err(util::truncate_chars(&errors.join("; "), 1000))
     } else {
         Err(format!(
-            "droute настроен не для всех клиентов. Ожидают: {}. {}",
+            "droute настроен не для всех клиентов выбранной ветки {}. Ожидают: {}. {}",
+            branch.title(),
             pending.join(", "),
             util::truncate_chars(&errors.join("; "), 800)
         ))
@@ -905,6 +1160,26 @@ mod tests {
         cleanup_links(&data_dir);
         assert!(!has_phoenix_build(&root));
         assert!(!links_path(&data_dir).exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn electron_launch_target_skips_phoenix_and_accepts_running_branch() {
+        let base = temp_dir("launch-target");
+        let root = base.join("Discord");
+        let electron = root.join("app-1.0.0");
+        let phoenix = root.join("app-2.0.0");
+        fs::create_dir_all(&electron).unwrap();
+        fs::create_dir_all(&phoenix).unwrap();
+        let exe = electron.join("Discord.exe");
+        fs::write(&exe, b"probe").unwrap();
+        fs::write(phoenix.join("Discord.exe"), b"probe").unwrap();
+        fs::write(phoenix.join("DiscordHook.dll"), b"probe").unwrap();
+
+        assert!(has_electron_build(&root));
+        assert_eq!(electron_exe_in_root(&root), Some(exe.clone()));
+        assert!(path_is_inside(&exe, &root));
+        assert!(!path_is_inside(&phoenix.join("Discord.exe"), &electron));
         let _ = fs::remove_dir_all(base);
     }
 }
