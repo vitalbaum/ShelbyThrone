@@ -197,11 +197,18 @@ fn stream_settings(tls: &TlsCfg, tr: &TransportCfg) -> Value {
 
 /// Собрать конфиг Xray с SOCKS-inbound на 127.0.0.1:<socks_port> и outbound'ом профиля.
 pub fn build_xray_config(profile: &ProfileInternal, socks_port: u16) -> Result<Value, String> {
-    let server = profile.profile.server.clone();
     let port = profile.profile.port;
+    let server = profile.profile.server.clone();
     if server.trim().is_empty() || port == 0 {
         return Err("У профиля не указан адрес или порт сервера".to_string());
     }
+    // TUN забирает системный DNS в себя. Если Xray будет разрешать домен
+    // сервера через систему уже после поднятия TUN, он попадёт в зависимость
+    // от sing-box, который сам ходит к серверу через Xray. Фиксируем IP сейчас,
+    // до запуска TUN; TLS SNI/Host и остальные параметры профиля не меняются.
+    let server = crate::util::resolve_server_ip(&server, port)
+        .map(|ip| ip.to_string())
+        .unwrap_or(server);
     let (protocol, settings, stream) = match &profile.config {
         NodeConfig::Vless(v) => {
             if v.transport.kind == TransportKind::Xhttp && v.encryption.as_deref().map(|e| !e.is_empty() && e != "none").unwrap_or(false) {
@@ -377,6 +384,26 @@ mod tests {
         assert_eq!(ss["security"], "reality");
         assert_eq!(ss["realitySettings"]["publicKey"], "pub");
         assert_eq!(ss["wsSettings"]["path"], "/ws");
+    }
+
+    #[test]
+    fn xray_resolves_server_before_tun_can_hijack_dns() {
+        let mut p = vless_xhttp();
+        p.profile.server = "localhost".into();
+        p.profile.port = 443;
+        let cfg = build_xray_config(&p, 23458).unwrap();
+        let vnext = &cfg["outbounds"][0]["settings"]["vnext"][0];
+        assert!(
+            vnext["address"].as_str().unwrap().parse::<std::net::IpAddr>().is_ok(),
+            "адрес сервера Xray должен быть IP: {}",
+            vnext["address"]
+        );
+        // Адрес TCP-соединения заменён, но идентификация сервера не изменилась.
+        assert_eq!(cfg["outbounds"][0]["streamSettings"]["tlsSettings"]["serverName"], "x.example.com");
+        assert_eq!(
+            cfg["outbounds"][0]["streamSettings"]["xhttpSettings"]["host"],
+            "x.example.com"
+        );
     }
 
     #[test]

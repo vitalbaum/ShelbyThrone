@@ -138,12 +138,24 @@ fn ensure_domain_resolver(o: &mut Map<String, Value>) {
 fn proxy_outbound(
     profile: &ProfileInternal,
     xray_port: Option<u16>,
+    resolve_server: bool,
 ) -> Result<(Option<Value>, Option<Value>), String> {
-    let server = profile.profile.server.clone();
     let port = profile.profile.port;
+    let server = profile.profile.server.clone();
     if server.trim().is_empty() || port == 0 {
         return Err("У профиля не указан адрес или порт сервера".to_string());
     }
+    // При активном TUN системный DNS уходит внутрь туннеля. Для нативного
+    // прокси-ядра заранее заменяем домен сервера на IP, иначе его соединение с
+    // сервером тоже начинает зависеть от DNS, который идёт через этот прокси.
+    // SNI и Host остаются прежними — меняется только адрес подключения.
+    let server = if resolve_server {
+        crate::util::resolve_server_ip(&server, port)
+            .map(|ip| ip.to_string())
+            .unwrap_or(server)
+    } else {
+        server
+    };
     if profile.profile.core == CoreKind::Xray {
         let Some(xp) = xray_port else {
             return Err("Для Xray-профиля не выделен локальный порт".to_string());
@@ -617,7 +629,7 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     let mut endpoints: Vec<Value> = Vec::new();
     if let Some(p) = profile {
         if mode != RouteMode::Direct {
-            let (ob, ep) = proxy_outbound(p, input.xray_port)?;
+            let (ob, ep) = proxy_outbound(p, input.xray_port, s.tun_enabled)?;
             if let Some(ob) = ob {
                 outbounds.push(ob);
             }
@@ -637,14 +649,14 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     });
 
     // --- dns ---
-    // В полноэкранном TUN нельзя отдавать DNS «как в системе»: системный
-    // резолвер сам уходит в TUN, а локальный DNS-сервер sing-box может
-    // обратиться к нему повторно — получается петля, и не открывается вообще
-    // ничего. При «Весь трафик через VPN» всегда используем DNS поверх VPN.
-    // Для явно выбранных UDP/TCP/DoH это уже так (detour ниже).
-    let tun_full = s.tun_enabled && mode == RouteMode::Full && proxy_available;
+    // В TUN нельзя отдавать DNS «как в системе»: системный резолвер сам
+    // уходит в TUN, а локальный DNS-сервер sing-box обратится к нему повторно —
+    // получится петля. Поэтому в обоих режимах маршрутизации (и в «Весь
+    // трафик», и в «Только выбранное») используем DNS поверх VPN. Для явно
+    // выбранных UDP/TCP/DoH это делает detour ниже.
+    let tun_proxy_dns = s.tun_enabled && proxy_available;
     let dns = match s.dns_mode {
-        DnsMode::System if tun_full => json!({
+        DnsMode::System if tun_proxy_dns => json!({
             "servers": [
                 {"type": "local", "tag": "dns-local"},
                 {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"}
@@ -662,7 +674,7 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
                 DnsMode::Tcp => "tcp",
                 DnsMode::System => unreachable!(),
             };
-            let detour = if s.mode == RouteMode::Full && proxy_available {
+            let detour = if (s.mode == RouteMode::Full || s.tun_enabled) && proxy_available {
                 "proxy"
             } else {
                 "direct"
@@ -827,7 +839,13 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     }
     route.insert("final".into(), json!(final_tag));
     route.insert("auto_detect_interface".into(), json!(true));
-    route.insert("default_domain_resolver".into(), json!("dns-local"));
+    // В TUN системный/локальный резолвер недоступен (strict_route блокирует
+    // DNS вне туннеля), поэтому и правила, и исходящие соединения используют
+    // DNS поверх прокси. Вне TUN оставляем локальный резолвер.
+    route.insert(
+        "default_domain_resolver".into(),
+        json!(if tun_proxy_dns { "dns-remote" } else { "dns-local" }),
+    );
     if proxy_available
         && (s.discord_helper
             || input.app_rules.iter().any(|a| {
@@ -1503,6 +1521,81 @@ mod tests {
         assert_eq!(cfg["route"]["final"], "proxy");
         assert_eq!(cfg["inbounds"][1]["route_exclude_address"], serde_json::json!(["203.0.113.7/32"]));
         check_with_singbox(&cfg, "cfg-full-tun").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tun_selected_uses_literal_proxy_server_and_proxy_dns() {
+        let dir = test_dir("cfg-selected-tun");
+        let log = dir.join("core.log");
+        let mut settings = base_settings();
+        settings.tun_enabled = true;
+        settings.mode = RouteMode::Selected;
+        settings.dns_mode = DnsMode::System;
+        // localhost гарантированно разрешается и в изолированном тестовом
+        // окружении; для TUN адрес сервера должен стать IP до запуска ядра.
+        let p = profile(
+            NodeConfig::Hysteria2(Hysteria2Config {
+                password: "pw".into(),
+                sni: Some("h.example.com".into()),
+                insecure: true,
+                ..Default::default()
+            }),
+            "localhost",
+            443,
+        );
+        let cfg = build_config(&ConfigInput {
+            settings: &settings,
+            profile: Some(&p),
+            xray_port: None,
+            rule_sets: &[],
+            domain_rules: &[],
+            app_rules: &[],
+            core_log: &log,
+        })
+        .unwrap();
+        let proxy = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "proxy")
+            .unwrap();
+        assert!(
+            proxy["server"].as_str().unwrap().parse::<IpAddr>().is_ok(),
+            "TUN должен подключаться к уже разрешённому IP сервера: {}",
+            proxy["server"]
+        );
+        assert_eq!(proxy["tls"]["server_name"], "h.example.com");
+        // Даже в выборочном режиме системный DNS внутри TUN должен идти
+        // поверх прокси, иначе strict_route блокирует локальный резолвер.
+        assert_eq!(cfg["dns"]["final"], "dns-remote");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "https");
+        assert_eq!(cfg["dns"]["servers"][1]["server"], "1.1.1.1");
+        assert_eq!(cfg["dns"]["servers"][1]["detour"], "proxy");
+        assert_eq!(cfg["route"]["default_domain_resolver"], "dns-remote");
+        assert_eq!(cfg["route"]["final"], "direct");
+        check_with_singbox(&cfg, "cfg-selected-tun").unwrap();
+
+        // Явно выбранный пользователем DNS-протокол тоже не должен пытаться
+        // выйти наружу мимо TUN.
+        settings.dns_mode = DnsMode::Udp;
+        settings.dns_server = "8.8.8.8".into();
+        let cfg = build_config(&ConfigInput {
+            settings: &settings,
+            profile: Some(&p),
+            xray_port: None,
+            rule_sets: &[],
+            domain_rules: &[],
+            app_rules: &[],
+            core_log: &log,
+        })
+        .unwrap();
+        assert_eq!(cfg["dns"]["final"], "dns-remote");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "udp");
+        assert_eq!(cfg["dns"]["servers"][1]["server"], "8.8.8.8");
+        assert_eq!(cfg["dns"]["servers"][1]["detour"], "proxy");
+        assert_eq!(cfg["route"]["default_domain_resolver"], "dns-remote");
+        check_with_singbox(&cfg, "cfg-selected-tun-udp").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

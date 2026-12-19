@@ -402,6 +402,38 @@ pub fn apply_no_window(cmd: &mut Command) {
 // Сеть
 // ---------------------------------------------------------------------------
 
+/// IP-адрес сервера для установления соединения (IPv4 предпочтительнее).
+///
+/// В TUN-режиме DNS самой системы заворачивается в тот же туннель. Если
+/// прокси-ядру для подключения к серверу нужно заново разрешить его доменное
+/// имя, получается замкнутый круг: DNS идёт через прокси, а прокси не может
+/// подключиться к серверу без DNS. Поэтому адрес сервера фиксируется до
+/// запуска TUN. TLS SNI и Host при этом остаются доменными (их передаёт
+/// профиль), меняется только адрес TCP-соединения.
+pub fn resolve_server_ip(host: &str, port: u16) -> Option<std::net::IpAddr> {
+    use std::net::ToSocketAddrs;
+
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Some(ip);
+    }
+    let mut ipv6 = None;
+    for addr in (host, port).to_socket_addrs().ok()? {
+        let ip = addr.ip();
+        if ip.is_ipv4() {
+            return Some(ip);
+        }
+        if ipv6.is_none() {
+            ipv6 = Some(ip);
+        }
+    }
+    ipv6
+}
+
 /// TCP-подключение к host:port с таймаутом. Возвращает (успех, задержка в мс, ошибка).
 pub fn tcp_connect(host: &str, port: u16, timeout: Duration) -> (bool, u64, Option<String>) {
     use std::net::{TcpStream, ToSocketAddrs};
