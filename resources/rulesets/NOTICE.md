@@ -27,18 +27,14 @@
 - `steam-workshop.srs` и `cloudflare-basic.srs` созданы для ShelbyThrone из исходных JSON
   в `src/` командой `sing-box rule-set compile`. Лицензия — в составе проекта ShelbyThrone.
 
-## Discord и droute
+## Discord
 
-- **droute** — открытый проект snowluwu для TCP/UDP через SOCKS5 в Discord:
-  <https://github.com/snowluwu/droute> (GPL-3.0).
-- `resources/droute/electron/droute.exe` — официальный релиз **2.3.1** для Discord
-  Electron (Stable/PTB/Canary), SHA-256 `1c6a6400606dda80b8bdb7bba50d009f7a9c1d1c809b55ade78e1754cb9823f8`.
-- `resources/droute/phoenix/droute.exe` — официальный релиз **3.0.0-rc.2** для Discord
-  Phoenix/Sunbird, SHA-256 `35944e35f887243585b394903e8b8ff917e7ffc41eea8e54ddc9636276bfa7a1`.
-- Лицензии и README каждой ветки лежат рядом с её exe. Droute использует Weave и
-  MinHook; их лицензии — в `resources/droute/*/licenses/`.
-- Старые файлы force-proxy (`native/assets/discord-proxy`) больше не устанавливаются.
-  Код умеет распознать и удалить только установленные ShelbyThrone 1.0 файлы.
+- Встроенный перехват Discord (`native/discord_proxy`, `resources/cores/shelby-discord-proxy.dll`)
+  написан для ShelbyThrone и распространяется под GPL-3.0-or-later. Он направляет
+  TCP и UDP процесса Discord в локальный SOCKS-шлюз `discord-helper.exe` без TUN.
+- Модуль использует Rust-крейт **minhook 0.9.0** (MIT, Jakobzs);
+  текст лицензии — в `resources/cores/LICENSE-minhook.txt`.
+- Сторонние внешние прокси-патчи и их файлы в сборку не входят.
 
 ## Ядра (`resources/cores`)
 

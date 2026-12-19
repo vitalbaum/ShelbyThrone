@@ -81,7 +81,6 @@ component ComponentIcon inherits Rectangle {
     border-radius: 11px;
     background: root.kind == "sing-box" ? Theme.mint-soft
         : root.kind == "xray" ? Theme.blue-soft
-        : root.kind == "droute-phoenix" ? Theme.orange-soft
         : Theme.mint-soft;
     border-width: 1px;
     border-color: Theme.line;
@@ -93,14 +92,6 @@ component ComponentIcon inherits Rectangle {
     if root.kind == "xray": Icon {
         width: 100%; height: 100%; icon-size: 19px;
         source: @image-url("icons/zap.svg"); tint: Theme.blue;
-    }
-    if root.kind == "droute-electron": Icon {
-        width: 100%; height: 100%; icon-size: 19px;
-        source: @image-url("icons/gamepad.svg"); tint: Theme.accent-2;
-    }
-    if root.kind == "droute-phoenix": Icon {
-        width: 100%; height: 100%; icon-size: 19px;
-        source: @image-url("icons/gamepad.svg"); tint: Theme.orange;
     }
 }
 
@@ -262,7 +253,7 @@ export component ComponentsPanel inherits Card {
                     color: Theme.ink;
                 }
                 Text {
-                    text: "Ядра VPN и droute для Discord. Обновляются отдельно от приложения.";
+                    text: "Ядра VPN. Обновляются отдельно от приложения.";
                     font-family: "Inter";
                     font-size: 11.5px;
                     color: Theme.muted;
@@ -485,7 +476,7 @@ export component DiscordSettingsCard inherits Card {
             }
         }
         Rectangle { height: 13px; background: transparent; }
-        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. ShelbyThrone сам учитывает обычный Electron, Discord Phoenix и Sunbird: выбирать ветку не нужно. При включении и выключении открытый Discord автоматически закрывается и снова открывается — уже с нужной интеграцией или полностью в обычном режиме. При выходе из ShelbyThrone все патчи, ярлыки, настройки и фоновый помощник droute удаляются."; }
+        HintText { text: "При включении ShelbyThrone сам подключает VPN. Если Discord открыт, он закроется и снова откроется автоматически: при включении — с перехватом трафика через VPN, при выключении — в обычном режиме. ShelbyThrone находит Stable, PTB, Canary, Phoenix и Sunbird и направляет их TCP и UDP через VPN без TUN и системного прокси. При выходе перехват выгружается вместе с процессом, локальный шлюз останавливается, а Discord открывается обычным способом."; }
     }
 }
 
@@ -664,7 +655,7 @@ export component SettingsPage inherits Rectangle {
                                 spacing: 9px;
                                 KickerText { text: "ТРАНСПОРТ"; }
                                 SectionTitle { text: "TUN или системный прокси"; }
-                                HintText { text: "Оба способа остаются на выбор. TUN нужен для режима «Весь трафик» и приложений, которые не умеют системный прокси. При выборе TUN ShelbyThrone сам запросит права администратора через UAC и перезапустится."; }
+                                HintText { text: "Оба способа остаются на выбор. TUN нужен для режима «Весь трафик» и приложений, которые не умеют системный прокси. ShelbyThrone всегда запускается от администратора, поэтому TUN включается сразу; при смене режима ядро перезапускается."; }
                                 OptionCard {
                                     title: "TUN";
                                     subtitle: "Виртуальный адаптер, перехват на устройстве. Стек: " + root.v.tun-stack;

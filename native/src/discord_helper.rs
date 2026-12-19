@@ -1,11 +1,10 @@
-//! Встроенный помощник для голоса Discord и обёртка запуска Phoenix.
+//! Локальный SOCKS5-шлюз Discord.
 //!
-//! Discord Electron (обычный Stable/PTB/Canary) загружает `DWrite.dll` из своей
-//! папки. Мы кладём туда force-proxy и настраиваем его на локальный SOCKS5
-//! `discord-helper.exe`. Помощник не использует TUN и не меняет системный прокси.
-//! Файлы Phoenix/Sunbird меняет `discord_droute`. Этот же exe в режиме
-//! `--launch-phoenix <каталог> <0|1>` выбирает нужный Phoenix-корень для drun
-//! перед запуском соответствующего ярлыка.
+//! `discord-helper.exe` принимает SOCKS5 от собственной DLL, загруженной в
+//! процессы Discord, и отправляет TCP/UDP через основной VPN-inbound sing-box.
+//! Если VPN сейчас не поднят, шлюз использует обычное прямое соединение.
+//! Он нужен только при включённой опции «Discord через VPN» и останавливается
+//! при её выключении и при выходе из ShelbyThrone.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,16 +14,7 @@ use std::time::{Duration, Instant};
 use crate::models::Settings;
 use crate::util;
 
-const DW_BYTES: &[u8] = include_bytes!("../assets/discord-proxy/DWrite.dll");
-const FP_BYTES: &[u8] = include_bytes!("../assets/discord-proxy/force-proxy.dll");
-
-pub struct InstallReport {
-    pub folders: usize,
-    pub installed: usize,
-    pub errors: Vec<String>,
-}
-
-/// Порты: (порт SOCKS-помощника Discord, порт отдельного proxy-inbound в основном ядре).
+/// Порты: (порт локального SOCKS5-шлюза, порт отдельного proxy-inbound ядра).
 pub fn ports(settings: &Settings) -> (u16, u16) {
     let mut base = 20810u16;
     loop {
@@ -41,158 +31,6 @@ pub fn ports(settings: &Settings) -> (u16, u16) {
         }
         base = base.saturating_add(2);
     }
-}
-
-fn has_electron_exe(dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|e| {
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        matches!(name.as_str(), "discord.exe" | "discordptb.exe" | "discordcanary.exe")
-    })
-}
-
-/// Папки `app` / `app-*` обычного Discord (Electron). Sunbird/Phoenix пропускаем:
-/// у них `app` с другим клиентом, а новый Phoenix не грузит локальные DLL.
-pub fn discord_dirs() -> Vec<PathBuf> {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(local) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let root_name = entry.file_name().to_string_lossy().to_lowercase();
-        if !root_name.starts_with("discord") {
-            continue;
-        }
-        let root = entry.path();
-        if !root.is_dir() {
-            continue;
-        }
-        // Sunbird/Phoenix installs live under DiscordPhoenix (or a custom root with
-        // Phoenix markers). They must not receive Electron proxy files.
-        if root_name.contains("phoenix") {
-            continue;
-        }
-        let Ok(subs) = fs::read_dir(&root) else {
-            continue;
-        };
-        for sub in subs.flatten() {
-            let p = sub.path();
-            if !p.is_dir() {
-                continue;
-            }
-            let name = sub.file_name().to_string_lossy().to_lowercase();
-            if !(name == "app" || name.starts_with("app-")) {
-                continue;
-            }
-            // Sunbird/Phoenix: отдельный app-каталог или характерные файлы.
-            if p.join("DiscordPhoenixSetup.exe").is_file()
-                || (p.join("DiscordHook.dll").is_file() && p.join("discord_media_core.dll").is_file())
-            {
-                continue;
-            }
-            if has_electron_exe(&p) {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, String> {
-    if let Ok(old) = fs::read(path) {
-        if old == bytes {
-            return Ok(false);
-        }
-    }
-    util::atomic_write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(true)
-}
-
-fn proxy_txt(port: u16) -> String {
-    format!("SOCKS5_PROXY_ADDRESS=127.0.0.1\nSOCKS5_PROXY_PORT={port}\n")
-}
-
-/// Установить/обновить force-proxy и proxy.txt в папки обычного Discord.
-pub fn install(settings: &Settings) -> InstallReport {
-    let port = ports(settings).0;
-    let dirs = discord_dirs();
-    let mut report = InstallReport {
-        folders: dirs.len(),
-        installed: 0,
-        errors: Vec::new(),
-    };
-    for dir in dirs {
-        let mut ok = true;
-        if let Err(e) = write_if_changed(&dir.join("DWrite.dll"), DW_BYTES) {
-            report.errors.push(format!("{}: DWrite.dll: {e}", dir.display()));
-            ok = false;
-        }
-        if let Err(e) = write_if_changed(&dir.join("force-proxy.dll"), FP_BYTES) {
-            report.errors.push(format!("{}: force-proxy.dll: {e}", dir.display()));
-            ok = false;
-        }
-        if let Err(e) = write_if_changed(&dir.join("proxy.txt"), proxy_txt(port).as_bytes()) {
-            report.errors.push(format!("{}: proxy.txt: {e}", dir.display()));
-            ok = false;
-        }
-        if ok {
-            report.installed += 1;
-        }
-    }
-    report
-}
-
-/// Удалить установленные помощником файлы Electron-Discord.
-pub fn uninstall() -> InstallReport {
-    let dirs = discord_dirs();
-    let mut report = InstallReport {
-        folders: dirs.len(),
-        installed: 0,
-        errors: Vec::new(),
-    };
-    for dir in dirs {
-        let mut ok = true;
-        for name in ["DWrite.dll", "force-proxy.dll", "proxy.txt"] {
-            let p = dir.join(name);
-            if !p.exists() {
-                continue;
-            }
-            if name == "proxy.txt" {
-                if let Ok(txt) = fs::read_to_string(&p) {
-                    if !txt.contains("SOCKS5_PROXY_ADDRESS=127.0.0.1") {
-                        continue;
-                    }
-                }
-            } else if name == "DWrite.dll" {
-                if let Ok(old) = fs::read(&p) {
-                    if old != DW_BYTES {
-                        continue;
-                    }
-                }
-            } else if name == "force-proxy.dll" {
-                if let Ok(old) = fs::read(&p) {
-                    if old != FP_BYTES {
-                        continue;
-                    }
-                }
-            }
-            if let Err(e) = fs::remove_file(&p) {
-                report.errors.push(format!("{}: {name}: {e}", dir.display()));
-                ok = false;
-            }
-        }
-        if ok {
-            report.installed += 1;
-        }
-    }
-    report
 }
 
 fn pid_path(data_dir: &Path) -> PathBuf {
@@ -241,15 +79,15 @@ fn helper_processes(resources_dir: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// Остановить фоновый SOCKS-помощник по PID-файлу и дождаться его выхода.
+/// Остановить фоновый SOCKS5-шлюз по PID-файлу и дождаться его выхода.
 pub fn stop_helper(data_dir: &Path, resources_dir: &Path) {
     if let Some(pid) = helper_pid(data_dir) {
         if process_is_our_helper(pid, resources_dir) {
             let _ = crate::win::terminate_pid(pid);
         }
     }
-    // PID-файл мог быть уже удалён. Добиваем только процесс, запущенный из
-    // ресурсов именно этого экземпляра ShelbyThrone (не из соседней копии).
+    // PID-файл мог остаться от другой копии. Добиваем только процесс,
+    // запущенный из ресурсов именно этого экземпляра ShelbyThrone.
     for pid in helper_processes(resources_dir) {
         let _ = crate::win::terminate_pid(pid);
     }
@@ -306,7 +144,7 @@ fn ensure_helper_process(
     settings: &Settings,
     data_dir: &Path,
     resources_dir: &Path,
-) -> Result<(), String> {
+) -> Result<u16, String> {
     let (helper_port, vpn_port) = ports(settings);
     let expected = format!("{helper_port} {vpn_port}");
     let old_args = fs::read_to_string(args_path(data_dir)).unwrap_or_default();
@@ -314,16 +152,16 @@ fn ensure_helper_process(
         stop_helper(data_dir, resources_dir);
         if !wait_port_closed(helper_port, Duration::from_millis(1500)) {
             return Err(format!(
-                "Не удалось остановить старый SOCKS-помощник Discord на порту {helper_port}."
+                "Не удалось остановить старый SOCKS5-шлюз Discord на порту {helper_port}."
             ));
         }
     }
     if util::tcp_port_open("127.0.0.1", helper_port, 200) {
-        return Ok(());
+        return Ok(helper_port);
     }
     let relay = resources_dir.join("cores").join("discord-helper.exe");
     if !relay.is_file() {
-        return Err("discord-helper.exe не найден для помощника Discord.".to_string());
+        return Err("не найден discord-helper.exe для локального шлюза Discord.".to_string());
     }
     let runtime = data_dir.join("runtime");
     let _ = fs::create_dir_all(&runtime);
@@ -342,41 +180,48 @@ fn ensure_helper_process(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     util::apply_no_window(&mut cmd);
-    let child = cmd.spawn().map_err(|e| format!("Не удалось запустить помощник Discord: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить локальный шлюз Discord: {e}"))?;
     let pid = child.id();
     let _ = fs::write(pid_path(data_dir), pid.to_string());
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(2500) {
         if util::tcp_port_open("127.0.0.1", helper_port, 100) {
             let _ = fs::write(args_path(data_dir), expected.as_bytes());
-            return Ok(());
+            return Ok(helper_port);
         }
         std::thread::sleep(Duration::from_millis(80));
     }
     let tail = fs::read_to_string(&log_path)
-        .map(|s| s.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))
+        .map(|s| {
+            s.lines()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
         .unwrap_or_default();
     Err(format!(
-        "Помощник Discord не открыл порт {helper_port} за 2.5 с.{}",
-        if tail.trim().is_empty() { String::new() } else { format!("\n{tail}") }
+        "Шлюз Discord не открыл порт {helper_port} за 2.5 с.{}",
+        if tail.trim().is_empty() {
+            String::new()
+        } else {
+            format!("\n{tail}")
+        }
     ))
 }
 
-/// Убрать файлы старого force-proxy, оставшиеся от ShelbyThrone 1.0.
-pub fn cleanup_legacy() -> usize {
-    uninstall().installed
+/// Поднять/обновить локальный SOCKS5-шлюз и вернуть его порт.
+pub fn ensure(settings: &Settings, data_dir: &Path, resources_dir: &Path) -> Result<u16, String> {
+    let port = ensure_helper_process(settings, data_dir, resources_dir)?;
+    Ok(port)
 }
 
-/// Запустить локальный SOCKS-шлюз, через который droute отправляет Discord.
-/// Сами файлы Discord теперь меняет только droute (см. `discord_droute`).
-pub fn ensure(settings: &Settings, data_dir: &Path, resources_dir: &Path) -> Result<String, String> {
-    ensure_helper_process(settings, data_dir, resources_dir)?;
-    let msg = "SOCKS-шлюз для droute запущен".to_string();
-    self::log(data_dir, &msg);
-    Ok(msg)
-}
-
-/// Полностью убрать локальный SOCKS-шлюз, его автозапуск и старые файлы force-proxy.
+/// Полностью убрать локальный SOCKS5-шлюз и его старый автозапуск.
 pub fn disable(data_dir: &Path, resources_dir: &Path) -> Result<String, String> {
     stop_helper(data_dir, resources_dir);
     let mut errors = Vec::new();
@@ -384,31 +229,25 @@ pub fn disable(data_dir: &Path, resources_dir: &Path) -> Result<String, String> 
         errors.push(e);
     }
     if !helper_processes(resources_dir).is_empty() {
-        errors.push("фоновый SOCKS-помощник Discord всё ещё запущен".to_string());
+        errors.push("локальный шлюз Discord всё ещё запущен".to_string());
     }
-    let report = uninstall();
-    errors.extend(report.errors);
-    let parts = vec![format!("старые файлы Discord: очищено папок {}", report.installed)];
-    let msg = parts.join("; ");
-    self::log(data_dir, &msg);
+    let msg = "локальный шлюз Discord остановлен".to_string();
+    log(data_dir, &msg);
     if errors.is_empty() {
         Ok(msg)
     } else {
-        Err(format!(
-            "{}; {}",
-            msg,
-            util::truncate_chars(&errors.join("; "), 700)
-        ))
+        Err(format!("{}; {}", msg, util::truncate_chars(&errors.join("; "), 700)))
     }
 }
 
 fn log(data_dir: &Path, msg: &str) {
-    util::app_log(data_dir, "info", &format!("Помощник Discord: {msg}"));
+    util::app_log(data_dir, "info", &format!("Discord-шлюз: {msg}"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::Settings;
 
     #[test]
     fn ports_do_not_collide_with_main_ports() {
@@ -420,5 +259,4 @@ mod tests {
         assert!(vpn != 20810 && vpn != 20811);
         assert_eq!(vpn, helper + 1);
     }
-
 }

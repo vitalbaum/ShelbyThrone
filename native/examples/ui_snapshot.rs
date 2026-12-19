@@ -21,7 +21,7 @@ fn base_view(theme: &str) -> View {
     let mut v = View::default();
     v.appearance = theme.into();
     v.page = "home".into();
-    v.version = "1.1.8".into();
+    v.version = "1.1.0".into();
     v.is_connected = true;
     v.phase = "running".into();
     v.secure_label = "ЗАЩИЩЕНО".into();
@@ -59,13 +59,10 @@ fn base_view(theme: &str) -> View {
     v.internet_note = "Свободный интернет".into();
     v.active_lists = "Правила не используются".into();
     v.discord_enabled = true;
-    v.discord_branch = "phoenix".into();
-    v.discord_electron_detected = true;
-    v.discord_phoenix_detected = true;
     v.discord_clients = "Активный клиент: Discord".into();
     v.discord_active = true;
-    v.discord_status_title = "droute активен".into();
-    v.discord_status_detail = "Голос, видео и демонстрация экрана идут через VPN.".into();
+    v.discord_status_title = "Discord через VPN активен".into();
+    v.discord_status_detail = "Весь TCP- и UDP-трафик Discord идёт через VPN без TUN и системного прокси.".into();
     v.update_badge = "Обновления".into();
     v.has_update = false;
     v.update_checking = false;
@@ -73,10 +70,10 @@ fn base_view(theme: &str) -> View {
     v.auto_switch = true;
     v.auto_connect = false;
     v.save_state = "".into();
-    v.app_version = "1.1.8".into();
-    v.app_latest = "1.1.8".into();
+    v.app_version = "1.1.0".into();
+    v.app_latest = "1.1.0".into();
     v.app_checked = true;
-    v.app_status = "Установлена 1.1.8 · актуальная версия".into();
+    v.app_status = "Установлена 1.1.0 · актуальная версия".into();
     v
 }
 
@@ -413,22 +410,6 @@ fn components() -> Vec<ComponentRow> {
             "26.11.9",
             "GitHub · XTLS/Xray-core",
         ),
-        component(
-            "droute-electron",
-            "droute-electron",
-            "droute · Electron",
-            "Discord Stable, PTB, Canary",
-            "2.3.1",
-            "GitHub · snowluwu/droute",
-        ),
-        component(
-            "droute-phoenix",
-            "droute-phoenix",
-            "droute · Phoenix",
-            "Discord Phoenix и Sunbird",
-            "3.0.0-rc.2",
-            "GitHub · snowluwu/droute",
-        ),
     ]
 }
 
@@ -514,10 +495,9 @@ fn main() {
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "settings.png");
 
-    // Активным считается только запущенный и уже пропатченный клиент.
+    // Активным считается только запущенный клиент с загруженным перехватом.
     let mut view = base_view("black");
     view.page = "home".into();
-    view.discord_branch = "electron".into();
     view.discord_clients = "Активный клиент: Discord".into();
     data.set_view(view.clone());
     slint::platform::update_timers_and_animations();
@@ -539,7 +519,7 @@ fn main() {
     view.app_checking = false;
     view.update_count = 1;
     view.app_size = "62,4 МБ".into();
-    view.app_notes = "• В приложениях появился диспетчер задач: отмечайте уже запущенные программы без ручного ввода имён.\n• Steam Workshop и Cloudflare базовый — в блоке «Списки от ShelbyThrone», остальные наборы — в «Публичных списках».\n• Автопереключение на резервный сервер и возврат на основной после его восстановления.\n• TUN сам запрашивает права администратора и продолжает подключение после перезапуска.\n• Discord Electron, Phoenix и Sunbird учитываются одновременно, без выбора ветки.\n• Исправлены пинг и счётчики трафика, проверка обновлений больше не падает с HTTP 403. Добавлена чёрная тема.".into();
+    view.app_notes = "• Диспетчер задач и готовые списки правил.\n• Автопереключение на резервный сервер и возврат на основной.\n• Системный прокси и TUN; TUN доступен сразу после UAC.\n• Discord Electron, Phoenix и Sunbird через встроенный перехват трафика.\n• Автозапуск VPN при включении Discord и перезапуск Discord с уведомлением.\n• Крестик сворачивает окно в трей; клик по иконке возвращает его.".into();
     if let Ok(notes) = std::env::var("ST_UI_NOTES") {
         view.app_notes = notes.into();
     }

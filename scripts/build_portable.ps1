@@ -337,11 +337,9 @@ if (Test-Path -LiteralPath $exeSrc) {
 $resourcesDir = Join-Path $SourceDir 'resources'
 $coresSrc = Join-Path $resourcesDir 'cores'
 $rulesSrc = Join-Path $resourcesDir 'rulesets'
-$drouteSrc = Join-Path $resourcesDir 'droute'
 $outResources = Join-Path $OutputDir 'resources'
 $outCores = Join-Path $outResources 'cores'
 $outRules = Join-Path $outResources 'rulesets'
-$outDroute = Join-Path $outResources 'droute'
 New-Item -ItemType Directory -Force -Path $outResources | Out-Null
 
 if (-not (Copy-DirContents $coresSrc $outCores 'resources\cores')) {
@@ -354,11 +352,17 @@ if (Test-Path -LiteralPath $helperSrc -PathType Leaf) {
 } else {
     Write-Warn2 "Не найден $helperSrc (помощник Discord не обновлён)."
 }
+$proxyDllSrc = Join-Path $nativeDir 'target\release\shelby_discord_proxy.dll'
+$proxyDllDst = Join-Path $outCores 'shelby-discord-proxy.dll'
+if (Test-Path -LiteralPath $proxyDllSrc -PathType Leaf) {
+    Copy-Item -LiteralPath $proxyDllSrc -Destination $proxyDllDst -Force
+    Copy-Item -LiteralPath $proxyDllSrc -Destination (Join-Path $coresSrc 'shelby-discord-proxy.dll') -Force
+    Write-Ok "Модуль Discord-прокси -> resources\cores\shelby-discord-proxy.dll"
+} else {
+    Write-Warn2 "Не найден $proxyDllSrc (модуль Discord-прокси не обновлён)."
+}
 if (-not (Copy-DirContents $rulesSrc $outRules 'resources\rulesets')) {
     Write-Warn2 "В исходниках отсутствует $rulesSrc (правила не скопированы)."
-}
-if (-not (Copy-DirContents $drouteSrc $outDroute 'resources\droute')) {
-    Write-Warn2 "В исходниках отсутствует $drouteSrc (droute не скопирован)."
 }
 
 # Чистим устаревшие .srs в портативной папке (которых нет в registry.json).
@@ -467,9 +471,8 @@ $required = @(
     @{ Label = 'resources\cores\sing-box.exe'; Path = (Join-Path $outCores 'sing-box.exe') },
     @{ Label = 'resources\cores\xray.exe'; Path = (Join-Path $outCores 'xray.exe') },
     @{ Label = 'resources\cores\discord-helper.exe'; Path = (Join-Path $outCores 'discord-helper.exe') },
+    @{ Label = 'resources\cores\shelby-discord-proxy.dll'; Path = (Join-Path $outCores 'shelby-discord-proxy.dll') },
     @{ Label = 'resources\cores\wintun.dll'; Path = (Join-Path $outCores 'wintun.dll') },
-    @{ Label = 'resources\droute\electron\droute.exe'; Path = (Join-Path $outDroute 'electron\droute.exe') },
-    @{ Label = 'resources\droute\phoenix\droute.exe'; Path = (Join-Path $outDroute 'phoenix\droute.exe') },
     @{ Label = 'resources\rulesets\registry.json'; Path = (Join-Path $outRules 'registry.json') },
     @{ Label = 'resources\rulesets\steam-workshop.srs'; Path = (Join-Path $outRules 'steam-workshop.srs') },
     @{ Label = 'resources\rulesets\cloudflare-basic.srs'; Path = (Join-Path $outRules 'cloudflare-basic.srs') },

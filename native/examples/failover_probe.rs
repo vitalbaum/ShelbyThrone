@@ -158,8 +158,6 @@ fn main() {
         cores: Mutex::new(CoresInfo {
             sing_box: CoreInfo { name: "sing-box".into(), available: true, version: None, path: Some(singbox.to_string_lossy().to_string()) },
             xray: CoreInfo::default(),
-            droute_electron: CoreInfo::default(),
-            droute_phoenix: CoreInfo::default(),
         }),
         version: paths::APP_VERSION.to_string(),
         inner: Mutex::new(Inner {

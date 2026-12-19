@@ -29,31 +29,23 @@ pub enum ComponentId {
     App,
     SingBox,
     Xray,
-    DrouteElectron,
-    DroutePhoenix,
 }
 
 impl ComponentId {
-    pub const ALL: [ComponentId; 5] = [
+    pub const ALL: [ComponentId; 3] = [
         ComponentId::App,
         ComponentId::SingBox,
         ComponentId::Xray,
-        ComponentId::DrouteElectron,
-        ComponentId::DroutePhoenix,
     ];
-    pub const COMPONENTS: [ComponentId; 4] = [
+    pub const COMPONENTS: [ComponentId; 2] = [
         ComponentId::SingBox,
         ComponentId::Xray,
-        ComponentId::DrouteElectron,
-        ComponentId::DroutePhoenix,
     ];
     pub fn key(self) -> &'static str {
         match self {
             ComponentId::App => "app",
             ComponentId::SingBox => "sing-box",
             ComponentId::Xray => "xray",
-            ComponentId::DrouteElectron => "droute-electron",
-            ComponentId::DroutePhoenix => "droute-phoenix",
         }
     }
     pub fn title(self) -> &'static str {
@@ -61,8 +53,6 @@ impl ComponentId {
             ComponentId::App => "ShelbyThrone",
             ComponentId::SingBox => "sing-box",
             ComponentId::Xray => "Xray-core",
-            ComponentId::DrouteElectron => "droute · Electron",
-            ComponentId::DroutePhoenix => "droute · Phoenix",
         }
     }
     pub fn description(self) -> &'static str {
@@ -70,8 +60,6 @@ impl ComponentId {
             ComponentId::App => "Приложение целиком: exe и resources. Настройки, профили и списки сохраняются.",
             ComponentId::SingBox => "Ядро · маршрутизация и TUN",
             ComponentId::Xray => "Ядро · XHTTP и Reality",
-            ComponentId::DrouteElectron => "Discord Stable / PTB / Canary",
-            ComponentId::DroutePhoenix => "Discord Phoenix / Sunbird",
         }
     }
     pub fn repo(self) -> Option<&'static str> {
@@ -79,9 +67,6 @@ impl ComponentId {
             ComponentId::App => Some(APP_REPO),
             ComponentId::SingBox => Some("SagerNet/sing-box"),
             ComponentId::Xray => Some("XTLS/Xray-core"),
-            ComponentId::DrouteElectron | ComponentId::DroutePhoenix => {
-                Some("snowluwu/droute")
-            }
         }
     }
 }
@@ -323,11 +308,6 @@ fn asset_for(id: ComponentId, release: &Release) -> Option<Asset> {
             }
         }
         ComponentId::Xray => pick("Xray-windows-64.zip"),
-        ComponentId::DrouteElectron | ComponentId::DroutePhoenix => {
-            let a = pick("droute.zip")?;
-            // Имя у релизов обеих веток одинаковое; выбор релиза — выше.
-            Some(a)
-        }
         ComponentId::SingBox => release
             .assets
             .iter()
@@ -352,10 +332,6 @@ fn release_for(id: ComponentId) -> Result<(Release, Asset), String> {
     for mut release in releases {
         let want = match id {
             ComponentId::App | ComponentId::SingBox | ComponentId::Xray => !release.prerelease,
-            ComponentId::DrouteElectron => {
-                !release.prerelease && release.tag.starts_with("2.")
-            }
-            ComponentId::DroutePhoenix => release.tag.starts_with("3."),
         };
         if !want {
             continue;
@@ -415,19 +391,6 @@ fn version_from_output(lines: &str, prefix: &str) -> Option<String> {
     })
 }
 
-pub fn droute_dir(resources_dir: &Path, phoenix: bool) -> PathBuf {
-    resources_dir
-        .join("droute")
-        .join(if phoenix { "phoenix" } else { "electron" })
-}
-
-fn read_marker(dir: &Path) -> Option<String> {
-    fs::read_to_string(dir.join("VERSION"))
-        .ok()
-        .map(|s| s.trim().trim_start_matches('v').to_string())
-        .filter(|s| !s.is_empty())
-}
-
 pub fn installed_version(id: ComponentId, resources_dir: &Path) -> Option<String> {
     match id {
         ComponentId::App => Some(env!("CARGO_PKG_VERSION").to_string()),
@@ -441,8 +404,6 @@ pub fn installed_version(id: ComponentId, resources_dir: &Path) -> Option<String
             let out = util::run_cmd(&p, &["version"], Duration::from_secs(6)).ok()?;
             version_from_output(&out.stdout, "Xray ")
         }
-        ComponentId::DrouteElectron => read_marker(&droute_dir(resources_dir, false)),
-        ComponentId::DroutePhoenix => read_marker(&droute_dir(resources_dir, true)),
     }
 }
 
@@ -607,9 +568,6 @@ fn validate_version(id: ComponentId, binary: &Path, expected: &str) -> Result<()
         return Err(format!("Новая версия {} не запускается: {}", id.title(), out.combined_tail(6)));
     }
     let text = format!("{}\n{}", out.stdout, out.stderr).to_lowercase();
-    // droute печатает для rc-сборки базовую версию (3.0.0), поэтому для
-    // предварительных версий сверяем числовую часть, а канал/маркер VERSION
-    // хранит точный тег.
     let wanted = expected.to_lowercase();
     let wanted = wanted.trim_start_matches('v').split('-').next().unwrap_or("");
     if !text.contains(wanted) {
@@ -643,7 +601,6 @@ pub fn install_component(
     let binary_name = match id {
         ComponentId::SingBox => "sing-box.exe",
         ComponentId::Xray => "xray.exe",
-        ComponentId::DrouteElectron | ComponentId::DroutePhoenix => "droute.exe",
         ComponentId::App => unreachable!(),
     };
     let staged_bin = find_file(&stage, binary_name)
@@ -661,33 +618,6 @@ pub fn install_component(
                 let b = backup.join(format!("{}.bak", id.key()));
                 let _ = fs::copy(&b, &target);
                 return Err(format!("{e}. Возвращена рабочая версия."));
-            }
-        }
-        ComponentId::DrouteElectron | ComponentId::DroutePhoenix => {
-            let target = droute_dir(resources_dir, id == ComponentId::DroutePhoenix);
-            let backup_dir = backup.join(id.key());
-            remove_dir_if_exists(&backup_dir);
-            if target.exists() {
-                fs::rename(&target, &backup_dir)
-                    .map_err(|e| format!("Не удалось сохранить резервную копию droute: {e}"))?;
-            }
-            // Копируется всё содержимое архива: exe, config, локализации и лицензии.
-            if let Err(e) = copy_dir(&stage, &target) {
-                remove_dir_if_exists(&target);
-                if backup_dir.exists() {
-                    let _ = fs::rename(&backup_dir, &target);
-                }
-                return Err(format!("{e}. Возвращена рабочая версия droute."));
-            }
-            let marker = target.join("VERSION");
-            fs::write(&marker, info.latest_version.as_bytes()).map_err(|e| e.to_string())?;
-            let new_exe = target.join("droute.exe");
-            if let Err(e) = validate_version(id, &new_exe, &info.latest_version) {
-                remove_dir_if_exists(&target);
-                if backup_dir.exists() {
-                    let _ = fs::rename(&backup_dir, &target);
-                }
-                return Err(format!("{e}. Возвращена рабочая версия droute."));
             }
         }
         ComponentId::App => unreachable!(),
@@ -927,14 +857,6 @@ mod tests {
     }
 
     #[test]
-    fn droute_components_use_distinct_folders() {
-        let r = Path::new("resources");
-        assert!(droute_dir(r, false).ends_with("droute/electron"));
-        assert!(droute_dir(r, true).ends_with("droute/phoenix"));
-        assert_ne!(droute_dir(r, false), droute_dir(r, true));
-    }
-
-    #[test]
     fn archive_path_traversal_is_rejected() {
         // Проверка логики enclosed_name: путь с .. не должен попасть на диск.
         let p = Path::new("../outside");
@@ -945,12 +867,12 @@ mod tests {
     fn atom_feed_parses_tags_notes_and_prerelease_flag() {
         let feed = r#"<?xml version="1.0"?><feed>
             <entry>
-              <link rel="alternate" type="text/html" href="https://github.com/snowluwu/droute/releases/tag/3.0.0-rc.2"/>
-              <title>Phoenix 3.0.0-rc.2</title>
+              <link rel="alternate" type="text/html" href="https://github.com/example/tool/releases/tag/3.0.0-rc.2"/>
+              <title>Tool 3.0.0-rc.2</title>
               <content type="html">&lt;h2&gt;Fixes&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;launch fix&lt;/li&gt;&lt;/ul&gt;</content>
             </entry>
             <entry>
-              <link rel="alternate" type="text/html" href="https://github.com/snowluwu/droute/releases/tag/2.3.1"/>
+              <link rel="alternate" type="text/html" href="https://github.com/example/tool/releases/tag/2.3.1"/>
               <title>Electron 2.3.1</title>
               <content type="html">stable</content>
             </entry>

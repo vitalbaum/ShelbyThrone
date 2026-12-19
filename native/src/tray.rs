@@ -11,7 +11,6 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
-    ToggleWindow,
     ShowWindow,
     ToggleConnection,
     SetMode(RouteMode),
@@ -118,12 +117,13 @@ pub fn tooltip(connected: bool) -> &'static str {
 
 /// Создать иконку трея и повесить обработчики. Вызывать в UI-потоке (в App::new).
 pub fn create_tray(tx: Sender<TrayCommand>, model: &TrayModel) -> Option<(TrayIcon, TrayModel)> {
-    // Левая кнопка: показать/скрыть окно.
+    // Левая кнопка всегда возвращает окно из трея и разворачивает его, даже
+    // если оно было свёрнуто в панель задач.
     {
         let tx_tray = tx.clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                let _ = tx_tray.send(TrayCommand::ToggleWindow);
+                let _ = tx_tray.send(TrayCommand::ShowWindow);
             }
         }));
     }

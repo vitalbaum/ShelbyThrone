@@ -206,11 +206,8 @@ pub struct Settings {
     pub auto_connect: bool,
     /// Автоматически переключаться на другой сервер, если текущий потерял соединение.
     pub auto_switch: bool,
-    /// Дополнительный локальный SOCKS-шлюз Discord (нужен droute для голоса и медиа).
+    /// Discord через VPN: собственный транспортный перехват без TUN.
     pub discord_helper: bool,
-    /// Какую ветку Discord подключает droute: обычный Electron или Phoenix/Sunbird.
-    #[serde(default)]
-    pub discord_branch: DiscordBranch,
     /// Версия схемы настроек. Нужна для безопасных миграций уже сохранённых значений.
     #[serde(default)]
     pub config_version: u32,
@@ -242,59 +239,10 @@ impl Default for Settings {
             auto_connect: false,
             auto_switch: true,
             discord_helper: true,
-            discord_branch: DiscordBranch::Electron,
             config_version: 3,
             tun_fallback: true,
             log_level: LogLevel::Info,
         }
-    }
-}
-
-/// Ветка Discord, для которой устанавливается droute.
-///
-/// droute 2.3.x поддерживает Electron (Stable/PTB/Canary), droute 3.x —
-/// только Discord Phoenix. Это разные бинарники и разные способы установки,
-/// поэтому выбор хранится явно и никогда не определяется угадыванием.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum DiscordBranch {
-    #[default]
-    Electron,
-    Phoenix,
-}
-
-impl DiscordBranch {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DiscordBranch::Electron => "electron",
-            DiscordBranch::Phoenix => "phoenix",
-        }
-    }
-    pub fn title(self) -> &'static str {
-        match self {
-            DiscordBranch::Electron => "Electron (обычный)",
-            DiscordBranch::Phoenix => "Phoenix / Sunbird",
-        }
-    }
-}
-
-/// Короткая строка состояния Discord: только выбранная ветка, без списка
-/// всех найденных клиентов. «Активен» пишем только когда droute выбранной
-/// ветки действительно применён; иначе честно показываем выбор/переключение.
-pub fn discord_branch_summary(
-    active: bool,
-    switching: bool,
-    any_detected: bool,
-    branch: DiscordBranch,
-) -> String {
-    if !any_detected {
-        "Discord не найден".to_string()
-    } else if active {
-        format!("Активен: {}", branch.title())
-    } else if switching {
-        format!("Переключаю: {}", branch.title())
-    } else {
-        format!("Выбран: {}", branch.title())
     }
 }
 
@@ -520,10 +468,6 @@ pub struct AppSnapshot {
 pub struct CoresInfo {
     pub sing_box: CoreInfo,
     pub xray: CoreInfo,
-    #[serde(default)]
-    pub droute_electron: CoreInfo,
-    #[serde(default)]
-    pub droute_phoenix: CoreInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -931,53 +875,4 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{discord_branch_summary, DiscordBranch};
-
-    #[test]
-    fn discord_branch_labels_name_regular_electron_and_keep_phoenix() {
-        assert_eq!(DiscordBranch::Electron.title(), "Electron (обычный)");
-        assert_eq!(DiscordBranch::Phoenix.title(), "Phoenix / Sunbird");
-        // Сохранённые настройки и внутренние ключи не меняются.
-        assert_eq!(DiscordBranch::Electron.as_str(), "electron");
-        assert_eq!(DiscordBranch::Phoenix.as_str(), "phoenix");
-    }
-
-    #[test]
-    fn active_discord_summary_names_only_the_selected_branch() {
-        assert_eq!(
-            discord_branch_summary(true, false, true, DiscordBranch::Phoenix),
-            "Активен: Phoenix / Sunbird"
-        );
-        assert_eq!(
-            discord_branch_summary(true, false, true, DiscordBranch::Electron),
-            "Активен: Electron (обычный)"
-        );
-    }
-
-    #[test]
-    fn discord_summary_never_lists_both_detected_clients() {
-        for branch in [DiscordBranch::Electron, DiscordBranch::Phoenix] {
-            let selected = branch.title();
-            assert_eq!(
-                discord_branch_summary(false, false, true, branch),
-                format!("Выбран: {selected}")
-            );
-            assert_eq!(
-                discord_branch_summary(false, true, true, branch),
-                format!("Переключаю: {selected}")
-            );
-            let label = discord_branch_summary(true, false, true, branch);
-            assert!(label.contains(selected));
-            assert!(!label.contains("Найдено"));
-            assert!(!label.contains(" · "));
-        }
-        assert_eq!(
-            discord_branch_summary(false, false, false, DiscordBranch::Phoenix),
-            "Discord не найден"
-        );
-    }
 }

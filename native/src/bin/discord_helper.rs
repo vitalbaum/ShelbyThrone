@@ -1,9 +1,9 @@
 //! Локальный SOCKS5-помощник для Discord.
 //!
-//! Зачем он нужен: force-proxy (DLL для Discord) умеет только SOCKS5. Чтобы голос
-//! Discord шёл через VPN без TUN, помощник принимает SOCKS5 и для каждого нового
-//! соединения (а для UDP — динамически, по пакетам) сначала пробует основной
-//! VPN-inbound ShelbyThrone на 127.0.0.1:<vpn-port>, а если его нет — идёт напрямую.
+//! Встроенный модуль перехвата ShelbyThrone говорит с этим шлюзом по SOCKS5.
+//! Для каждого нового соединения (а для UDP — динамически, по пакетам) шлюз
+//! сначала пробует основной VPN-inbound ShelbyThrone на 127.0.0.1:<vpn-port>,
+//! а если его нет — идёт напрямую.
 //! В отличие от outbound-группы `urltest`, здесь приоритет именно у VPN, а не у
 //! более быстрого маршрута.
 
@@ -58,22 +58,6 @@ impl Logger {
 }
 
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    if raw_args.first().map(String::as_str) == Some("--launch-phoenix") {
-        if let Err(e) = launch_phoenix_client(&raw_args[1..]) {
-            let log = std::env::var_os("LOCALAPPDATA")
-                .map(std::path::PathBuf::from)
-                .map(|p| p.join("droute").join("shelby-launch-error.log"));
-            if let Some(log) = log {
-                if let Some(parent) = log.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(log, format!("{e}\n"));
-            }
-            std::process::exit(1);
-        }
-        return;
-    }
     let mut listen_port: u16 = 20810;
     let mut vpn_port: u16 = 20811;
     let mut log_path: Option<String> = None;
@@ -108,75 +92,17 @@ fn main() {
                 let logger = logger.clone();
                 thread::spawn(move || {
                     if let Err(e) = handle_client(stream, vpn, logger.clone()) {
-                        logger.info(&format!("client error: {e}"));
+                        // Порт-чек ShelbyThrone открывает и сразу закрывает
+                        // соединение, не отправляя SOCKS-приветствие. Это не ошибка.
+                        if e.kind() != io::ErrorKind::UnexpectedEof {
+                            logger.info(&format!("client error: {e}"));
+                        }
                     }
                 });
             }
             Err(e) => logger.info(&format!("accept: {e}")),
         }
     }
-}
-
-/// Ответвить выбранный Phoenix-корень от имени обычного ярлыка.
-///
-/// drun.exe читает цель из HKCU\Software\droute\launcher. Один общий drun не
-/// умеет хранить несколько целей, поэтому ярлыки каждого установленного
-/// Phoenix/ Sunbird передают сюда свой корень. Здесь цель обновляется перед
-/// запуском, после чего стартует штатный drun со своими droute.dll и weave.
-#[cfg(windows)]
-fn launch_phoenix_client(args: &[String]) -> Result<(), String> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    let root = args
-        .first()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "не передан каталог Discord Phoenix".to_string())?;
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| std::path::PathBuf::from(root));
-    if !root.is_dir() {
-        return Err(format!("каталог Discord Phoenix не найден: {}", root.display()));
-    }
-    let sunbird = args.get(1).map(|s| s == "1").unwrap_or(false);
-    let root_text = root.to_string_lossy().to_string();
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (launcher, _) = hkcu
-        .create_subkey(r"Software\droute\launcher")
-        .map_err(|e| format!("не удалось открыть настройки droute: {e}"))?;
-    launcher
-        .set_value("LaunchTarget", &1u32)
-        .map_err(|e| format!("LaunchTarget: {e}"))?;
-    launcher
-        .set_value("CustomDiscordDirectory", &root_text)
-        .map_err(|e| format!("CustomDiscordDirectory: {e}"))?;
-    launcher
-        .set_value("DiscordBranch", &0u32)
-        .map_err(|e| format!("DiscordBranch: {e}"))?;
-    launcher
-        .set_value("UseSunbird", &(if sunbird { 1u32 } else { 0u32 }))
-        .map_err(|e| format!("UseSunbird: {e}"))?;
-
-    let drun = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| "LOCALAPPDATA не задан".to_string())?
-        .join("droute")
-        .join("drun.exe");
-    if !drun.is_file() {
-        return Err(format!("не найден {}", drun.display()));
-    }
-    let mut cmd = std::process::Command::new(&drun);
-    cmd.current_dir(drun.parent().unwrap_or(&root))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("не удалось запустить {}: {e}", drun.display()))
-}
-
-#[cfg(not(windows))]
-fn launch_phoenix_client(_args: &[String]) -> Result<(), String> {
-    Err("запуск Discord Phoenix поддерживается только в Windows".to_string())
 }
 
 fn handle_client(mut stream: TcpStream, vpn: SocketAddr, logger: Arc<Logger>) -> io::Result<()> {
@@ -288,7 +214,7 @@ fn handle_connect(
     logger: Arc<Logger>,
 ) -> io::Result<()> {
     match vpn_tcp_connect(vpn, &target) {
-        VpnTcp::Connected(mut upstream) => {
+        VpnTcp::Connected(upstream) => {
             let bind = upstream.local_addr().ok();
             send_reply(&mut client, 0, bind)?;
             logger.info(&format!("tcp vpn {target:?}"));
@@ -299,7 +225,7 @@ fn handle_connect(
             Ok(())
         }
         VpnTcp::Unavailable => match direct_tcp_connect(&target) {
-            Ok(mut upstream) => {
+            Ok(upstream) => {
                 let bind = upstream.local_addr().ok();
                 send_reply(&mut client, 0, bind)?;
                 logger.info(&format!("tcp direct {target:?}"));

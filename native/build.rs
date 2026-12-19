@@ -1,8 +1,9 @@
-//! Встраивает иконку и сведения о версии в ShelbyThrone.exe.
+//! Встраивает иконку, сведения о версии и манифест UAC в ShelbyThrone.exe.
 //!
 //! Используем rc.exe из Windows SDK напрямую (без build-зависимостей): .res
-//! передаётся линкеру MSVC. Если SDK нет, сборка не падает — выводится
-//! предупреждение, экзешник собирается без встроенного значка и версии.
+//! передаётся линкеру MSVC. Манифест `requireAdministrator` встраиваем только
+//! в основной exe: вспомогательный discord-helper не должен требовать UAC.
+//! Если SDK нет, сборка не падает — выводится предупреждение.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,6 +48,7 @@ fn find_rc() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/branding/icon.ico");
+    println!("cargo:rerun-if-changed=assets/branding/shelbythrone.manifest");
     // Компилируем декларативный интерфейс Slint вместе с ресурсами (шрифты, иконки).
     println!("cargo:rerun-if-changed=ui");
     slint_build::compile("ui/main.slint").expect("Не удалось скомпилировать интерфейс Slint из ui/main.slint");
@@ -59,7 +61,7 @@ fn main() {
         return;
     }
     let Some(rc) = find_rc() else {
-        println!("cargo:warning=rc.exe (Windows SDK) не найден: иконка и версия не будут встроены в exe.");
+        println!("cargo:warning=rc.exe (Windows SDK) не найден: иконка, версия и манифест UAC не будут встроены в exe.");
         return;
     };
     let out_dir = match std::env::var("OUT_DIR") {
@@ -73,6 +75,15 @@ fn main() {
     }
     let rc_file = out_dir.join("shelbythrone.rc");
     let res_file = out_dir.join("shelbythrone.res");
+    let manifest_src = Path::new("assets/branding/shelbythrone.manifest");
+    let manifest_dst = out_dir.join("shelbythrone.manifest");
+    if let Err(e) = std::fs::copy(manifest_src, &manifest_dst) {
+        println!("cargo:warning=Не удалось подготовить манифест UAC ({e}): приложение не будет требовать права администратора.");
+    }
+    let manifest_rc_file = out_dir.join("shelbythrone-manifest.rc");
+    let manifest_res_file = out_dir.join("shelbythrone-manifest.res");
+    let manifest_rc = "1 24 \"shelbythrone.manifest\"\n";
+    let manifest_ready = std::fs::write(&manifest_rc_file, manifest_rc).is_ok() && manifest_dst.is_file();
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let mut nums: Vec<u16> = version
         .split('.')
@@ -132,6 +143,29 @@ END
         }
         Ok(s) => println!("cargo:warning=rc.exe завершился с кодом {s}: иконка и версия не встроены."),
         Err(e) => println!("cargo:warning=Не удалось запустить rc.exe ({e}): иконка и версия не встроены."),
+    }
+    // RT_MANIFEST (24), ID 1. Основной exe должен ВСЕГДА запускаться через
+    // UAC: без прав администратора ipconfig /flushdns возвращает ошибку.
+    if manifest_ready {
+        let status = Command::new(&rc)
+            .current_dir(&out_dir)
+            .arg("/nologo")
+            .arg("/fo")
+            .arg(&manifest_res_file)
+            .arg(&manifest_rc_file)
+            .status();
+        match status {
+            Ok(s) if s.success() => {
+                println!(
+                    "cargo:rustc-link-arg-bin=ShelbyThrone={}",
+                    manifest_res_file.display()
+                );
+            }
+            Ok(s) => println!("cargo:warning=rc.exe завершился с кодом {s}: манифест requireAdministrator не встроен."),
+            Err(e) => println!("cargo:warning=Не удалось запустить rc.exe для манифеста UAC ({e})."),
+        }
+    } else {
+        println!("cargo:warning=Манифест requireAdministrator не подготовлен: приложение не будет требовать права администратора.");
     }
     let _ = Path::new("assets/branding/icon.ico");
 }

@@ -161,7 +161,7 @@ pub struct AppState {
     pub inner: Mutex<Inner>,
     pub op_lock: Mutex<()>,
     /// Сериализует установку/снятие Discord-интеграции с выходом из приложения.
-    /// Без этого фоновый наблюдатель мог успеть поставить droute уже после
+    /// Без этого фоновый наблюдатель мог успеть загрузить перехват уже после
     /// того, как выход начал возвращать Discord в исходное состояние.
     pub discord_lock: Mutex<()>,
     /// Выход может быть запрошен одновременно крестиком, треем и `run()`.
@@ -213,10 +213,6 @@ fn detect_cores(resources_dir: &Path) -> CoresInfo {
     } else {
         None
     };
-    let de_dir = crate::updates::droute_dir(resources_dir, false);
-    let dp_dir = crate::updates::droute_dir(resources_dir, true);
-    let de_exe = de_dir.join("droute.exe");
-    let dp_exe = dp_dir.join("droute.exe");
     CoresInfo {
         sing_box: CoreInfo {
             name: "sing-box".to_string(),
@@ -229,24 +225,6 @@ fn detect_cores(resources_dir: &Path) -> CoresInfo {
             available: xr_avail,
             version: xr_ver,
             path: Some(xr.to_string_lossy().to_string()),
-        },
-        droute_electron: CoreInfo {
-            name: "droute · Electron".to_string(),
-            available: de_exe.is_file(),
-            version: crate::updates::installed_version(
-                crate::updates::ComponentId::DrouteElectron,
-                resources_dir,
-            ),
-            path: Some(de_exe.to_string_lossy().to_string()),
-        },
-        droute_phoenix: CoreInfo {
-            name: "droute · Phoenix".to_string(),
-            available: dp_exe.is_file(),
-            version: crate::updates::installed_version(
-                crate::updates::ComponentId::DroutePhoenix,
-                resources_dir,
-            ),
-            path: Some(dp_exe.to_string_lossy().to_string()),
         },
     }
 }
@@ -454,7 +432,7 @@ fn public_ip(ip: &std::net::IpAddr) -> bool {
 enum ShutdownMode {
     /// Пользователь закрыл ShelbyThrone: Discord возвращается в сток.
     Exit,
-    /// Внутренний перезапуск того же приложения: droute остаётся на месте.
+    /// Внутренний перезапуск того же приложения: Discord-прокси остаётся на месте.
     Restart,
     /// Подмена exe/resources установщиком: помощник нужно остановить.
     Update,
@@ -475,19 +453,41 @@ impl AppState {
         util::app_log(&self.data_dir, level, message);
     }
 
+    /// Сбросить системный DNS-кэш именно через `ipconfig /flushdns` и записать
+    /// результат в журнал. Ошибку возвращаем вызывающему, чтобы её было видно
+    /// в итоговом сообщении операции, а не только в логе.
+    pub fn flush_dns_cache_for(&self, reason: &str) -> Result<(), String> {
+        match crate::win::flush_dns_cache() {
+            Ok(()) => {
+                self.log(
+                    "info",
+                    &format!("DNS-кэш Windows сброшен: ipconfig /flushdns ({reason})"),
+                );
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!(
+                    "Не удалось сбросить DNS-кэш Windows через ipconfig /flushdns ({reason}): {e}"
+                );
+                self.log("error", &msg);
+                Err(msg)
+            }
+        }
+    }
+
     pub fn current_settings(&self) -> Settings {
         self.lock_inner().settings.clone()
     }
 
-    /// Применить настройку встроенного помощника Discord: поставить/обновить DLL и
-    /// фоновый SOCKS или полностью выключить его.
+    /// Применить настройку Discord: поднять локальный SOCKS5-шлюз и загрузить
+    /// наш модуль перехвата в уже работающие процессы Discord.
     pub fn apply_discord_helper_blocking(&self) -> Result<String, String> {
         self.apply_discord_helper_inner(false)
     }
 
     /// Явное переключение тумблера «Discord через VPN». В отличие от
     /// фонового обновления настроек всегда перезапускает открытый Discord:
-    /// включение — уже с droute, выключение — уже в обычном режиме.
+    /// включение — уже с нашим перехватом, выключение — в обычном режиме.
     pub fn apply_discord_helper_after_toggle_blocking(&self) -> Result<String, String> {
         self.apply_discord_helper_inner(true)
     }
@@ -500,163 +500,168 @@ impl AppState {
         let settings = self.current_settings();
         if !settings.discord_helper {
             let msg = self.restore_discord_stock_blocking(true, force_restart)?;
-            self.log("info", &format!("Discord / droute: {msg}"));
+            self.log("info", &format!("Discord-прокси: {msg}"));
             return Ok(msg);
         }
+        // При явном включении сбрасываем кэш ДО перезапуска Discord: иначе
+        // новый процесс успеет снова получить старые реальные адреса.
+        if force_restart {
+            let _ = self.flush_dns_cache_for("включение Discord-прокси");
+        }
 
-        let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
-        let (relay_port, _) = crate::discord_helper::ports(&settings);
-        let running = crate::discord_droute::running_clients();
-        let pending = crate::discord_droute::pending_clients();
+        let port = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
+        crate::discord_proxy::write_runtime_config(&self.resources_dir, port)?;
+        let saved = crate::discord_proxy::last_launch_path(&self.data_dir);
+        let running = crate::discord_proxy::running_clients();
+        let paths = crate::discord_proxy::launch_paths(&running, saved.as_deref());
+        crate::discord_proxy::remember_launch_paths(&self.data_dir, &paths);
+        let specs = crate::discord_proxy::injected_launch_specs(&running, saved.as_deref());
+        let pending = running.iter().any(|client| !client.injected);
 
-        // Явное включение и ситуация «клиент уже открыт, а патч ещё не готов»
-        // не заставляют пользователя вручную закрывать Discord. Закрываем его
-        // только в этот момент, ставим интеграцию для всех найденных клиентов
-        // и снова открываем те же самые клиенты.
-        if crate::discord_droute::discord_running() && (force_restart || !pending.is_empty()) {
-            crate::discord_droute::close_discord_blocking().map_err(|e| {
-                format!("Не удалось закрыть Discord для применения droute: {e}")
+        // Явное включение и уже открытый Discord: закрываем его, загружаем
+        // модуль в новые процессы и открываем те же самые основные клиенты.
+        if !running.is_empty() && (force_restart || pending) {
+            crate::discord_proxy::close_discord_blocking().map_err(|e| {
+                format!("Не удалось закрыть Discord для включения Discord-прокси: {e}")
             })?;
-            let droute = match crate::discord_droute::apply(
-                &self.resources_dir,
-                relay_port,
-                &self.data_dir,
-            ) {
-                Ok(msg) => msg,
-                Err(e) => {
-                    // Не оставляем пользователя без Discord, если установка не
-                    // удалась. Запускаем те же клиенты обычным способом.
-                    let running_paths: Vec<std::path::PathBuf> = running
-                        .iter()
-                        .map(|client| client.launch_path.clone())
-                        .collect();
-                    let restored = match crate::discord_droute::relaunch_stock(&running_paths) {
-                        Ok(n) => format!("Discord снова открыт в обычном режиме ({n})"),
-                        Err(launch) => format!("Discord не удалось открыть автоматически: {launch}"),
-                    };
-                    return Err(format!("{e}; {restored}"));
-                }
-            };
-            let launched = crate::discord_droute::launch_running_with_integration(&running);
-            let msg = match &launched {
+            let launched = crate::discord_proxy::relaunch_injected(&self.resources_dir, &specs);
+            let success = launched.is_ok();
+            let msg = match launched {
                 Ok(n) => format!(
-                    "{relay}; {droute}; Discord перезапущен с droute ({n})"
+                    "локальный шлюз 127.0.0.1:{port}; Discord перезапущен с перехватом ({n})"
                 ),
                 Err(e) => format!(
-                    "{relay}; {droute}; droute применён, но Discord не открылся автоматически: {e}"
+                    "локальный шлюз 127.0.0.1:{port}; Discord не подтвердил загрузку перехвата: {e}"
                 ),
             };
-            self.log("info", &format!("Discord / droute: {msg}"));
-            if let Err(e) = launched {
-                return Err(e);
-            }
-            return Ok(msg);
+            self.log(if success { "info" } else { "error" }, &format!("Discord-прокси: {msg}"));
+            return if success { Ok(msg) } else { Err(msg) };
         }
 
-        // Discord закрыт или уже полностью настроен: установка не требует
-        // остановки процессов и может сразу обновить адрес локального шлюза.
-        let droute = crate::discord_droute::apply(
-            &self.resources_dir,
-            relay_port,
-            &self.data_dir,
-        )?;
-        let msg = format!("{relay}; {droute}");
-        self.log("info", &format!("Discord / droute: {msg}"));
-        Ok(msg)
+        let outcome = crate::discord_proxy::inject_running(&self.resources_dir)?;
+        let detail = crate::discord_proxy::summary_injected(&outcome);
+        let msg = format!("локальный шлюз 127.0.0.1:{port}; {detail}");
+        self.log("info", &format!("Discord-прокси: {msg}"));
+        if outcome.errors.is_empty() {
+            Ok(msg)
+        } else {
+            Err(msg)
+        }
+    }
+
+    /// Фоновый шаг наблюдателя: поддерживает локальный шлюз, обновляет
+    /// настройку и внедряет модуль в появившиеся позже процессы Discord.
+    pub fn maintain_discord_proxy_blocking(&self) -> Result<String, String> {
+        let _discord = self.lock_discord();
+        if self.shutdown_started.load(Ordering::SeqCst) {
+            return Ok(String::new());
+        }
+        // Помним последний реально использованный клиент даже при выключенной
+        // опции: после ручного запуска Electron/Sunbird и переключения
+        // тумблера перезапускать нужно именно его, а не исходный Phoenix.
+        crate::discord_proxy::remember_active_client(&self.data_dir);
+        let settings = self.current_settings();
+        if !settings.discord_helper {
+            return Ok(String::new());
+        }
+        let port = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
+        crate::discord_proxy::write_runtime_config(&self.resources_dir, port)?;
+        let outcome = crate::discord_proxy::inject_running(&self.resources_dir)?;
+        if outcome.attempted == 0 {
+            return Ok(String::new());
+        }
+        let msg = format!(
+            "локальный шлюз 127.0.0.1:{port}; {}",
+            crate::discord_proxy::summary_injected(&outcome)
+        );
+        self.log("info", &format!("Discord-прокси: {msg}"));
+        if outcome.errors.is_empty() {
+            Ok(msg)
+        } else {
+            Err(msg)
+        }
     }
 
     /// Вернуть Discord в исходное состояние: закрыть его, если он открыт,
-    /// снять droute вместе с ярлыками, реестром и служебными файлами, погасить
-    /// SOCKS-помощник и убрать его автозапуск. Если Discord был открыт,
-    /// после успешной очистки запускаем те же клиенты уже без обходов.
+    /// выгрузить наш перехват вместе с процессом, убрать настройку и погасить
+    /// локальный SOCKS5-шлюз. Если Discord был открыт, запускаем те же
+    /// основные клиенты уже обычным способом.
     fn restore_discord_stock_blocking(
         &self,
         relaunch: bool,
         force_running_reset: bool,
     ) -> Result<String, String> {
         let mut notes: Vec<String> = Vec::new();
-        let running = crate::discord_droute::running_client_paths();
-        let droute_installed = crate::discord_droute::any_integration_installed(&self.data_dir);
-        let helper_enabled = self.current_settings().discord_helper;
+        let saved = crate::discord_proxy::last_launch_path(&self.data_dir);
+        let running = crate::discord_proxy::running_clients();
+        let paths = crate::discord_proxy::launch_paths(&running, saved.as_deref());
+        crate::discord_proxy::remember_launch_paths(&self.data_dir, &paths);
+        let proxy_installed = crate::discord_proxy::runtime_installed(&self.resources_dir)
+            || running.iter().any(|client| client.injected)
+            || self.current_settings().discord_helper;
         let should_close = relaunch
             && !running.is_empty()
-            && (force_running_reset || helper_enabled || droute_installed);
+            && (force_running_reset || proxy_installed);
         let mut closed = false;
+        let mut errors: Vec<String> = Vec::new();
         if should_close {
-            crate::discord_droute::close_discord_blocking().map_err(|e| {
-                format!("Не удалось закрыть Discord для восстановления исходного состояния: {e}")
-            })?;
-            closed = true;
-            notes.push("Discord закрыт на время очистки".to_string());
-        }
-
-        let mut droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
-        let mut remaining = crate::discord_droute::droute_artifacts_remaining(&self.data_dir);
-        // После завершения процессов Windows иногда держит файл ещё несколько
-        // сотен миллисекунд. Несколько повторов делают выход предсказуемым.
-        for _ in 0..4 {
-            if remaining.is_empty() {
-                break;
+            match crate::discord_proxy::close_discord_blocking() {
+                Ok(()) => {
+                    closed = true;
+                    notes.push("Discord закрыт на время очистки".to_string());
+                }
+                Err(e) => errors.push(format!(
+                    "Не удалось закрыть Discord для восстановления исходного состояния: {e}"
+                )),
             }
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
-            remaining = crate::discord_droute::droute_artifacts_remaining(&self.data_dir);
-        }
-        notes.push(droute);
-
-        // После снятия droute Discord снова идёт напрямую через маршрут
-        // Windows/роутера. Сбрасываем DNS-кэш, чтобы старые ответы локального
-        // ядра или SOCKS-помощника не задерживали подключение через Forkop.
-        if crate::win::flush_dns_cache() {
-            notes.push("DNS-кэш Windows сброшен для обычного маршрута".to_string());
         }
 
+        match crate::discord_proxy::remove_runtime_config(&self.resources_dir) {
+            Ok(()) => notes.push("настройка Discord-прокси удалена".to_string()),
+            Err(e) => errors.push(e),
+        }
         let helper = crate::discord_helper::disable(&self.data_dir, &self.resources_dir);
-        let mut helper_ok = true;
         match helper {
             Ok(msg) => notes.push(msg),
-            Err(e) => {
-                helper_ok = false;
-                notes.push(e);
-            }
+            Err(e) => errors.push(e),
+        }
+        if let Err(e) = self.flush_dns_cache_for("выключение Discord-прокси") {
+            errors.push(e);
         }
 
-        // Открываем Discord даже при ошибке остановки уже ненужного
-        // SOCKS-помощника: отсутствие интеграции не должно оставлять
-        // пользователя без клиента. При неполной очистке файлов droute
-        // сначала пытаемся не запускать пропатченный клиент.
-        let relaunched = if relaunch && closed && !running.is_empty() && remaining.is_empty() {
-            match crate::discord_droute::relaunch_stock(&running) {
+        if crate::discord_proxy::running_clients().iter().any(|client| client.injected) {
+            errors.push("после выключения остался процесс с загруженным перехватом".to_string());
+        }
+
+        // Открываем Discord даже при ошибке остановки уже ненужного шлюза:
+        // отсутствие интеграции не должно оставлять пользователя без клиента.
+        let mut launch_error: Option<String> = None;
+        if relaunch && closed && !paths.is_empty() {
+            match crate::discord_proxy::relaunch_stock(&paths) {
                 Ok(0) => None,
                 Ok(n) => {
                     notes.push(format!("Discord снова открыт в обычном режиме ({n})"));
-                    Some(Ok(()))
+                    None
                 }
-                Err(e) => Some(Err(format!(
+                Err(e) => Some(format!(
                     "Discord очищен, но не запустился автоматически: {e}"
-                ))),
+                )),
             }
         } else {
             None
         };
 
         let msg = notes.join("; ");
-        if !remaining.is_empty() {
-            return Err(format!(
-                "{msg}; не всё наследие droute удалось убрать: {}",
-                remaining.join(", ")
-            ));
+        if !errors.is_empty() {
+            return Err(format!("{msg}; {}", errors.join("; ")));
         }
-        if !helper_ok {
-            return Err(msg);
-        }
-        if let Some(Err(e)) = relaunched {
+        if let Some(e) = launch_error {
             return Err(format!("{msg}; {e}"));
         }
         Ok(msg)
     }
 
-    /// Перечитать версии ядер/droute после обновления. Остальные места читают
+    /// Перечитать версии ядер после обновления. Остальные места читают
     /// снимок через `snapshot()`, поэтому изменения сразу попадают в интерфейс.
     pub fn refresh_cores(&self) {
         let fresh = detect_cores(&self.resources_dir);
@@ -690,7 +695,7 @@ impl AppState {
                 Ok(msg) => self.log("info", &format!("Обновление Discord-компонента: {msg}")),
                 Err(e) => self.log(
                     "warn",
-                    &format!("droute обновлён, но применить настройки Discord не удалось: {e}"),
+                    &format!("компонент обновлён, но применить настройки Discord не удалось: {e}"),
                 ),
             }
         }
@@ -1142,11 +1147,15 @@ impl AppState {
         }
         // После остановки VPN Windows ещё какое-то время отдаёт приложениям
         // адреса, полученные через VPN-DNS. Они могут быть недоступны или
-        // медленны через другой VPN (например, роутерный). Сбрасываем только
-        // кэш системного резолвера: активные соединения и данные приложений
-        // это не затрагивает.
-        if was_active && crate::win::flush_dns_cache() {
-            self.log("info", "DNS-кэш Windows сброшен после остановки ядра");
+        // медленны через другой VPN (например, роутерный). Принудительно
+        // сбрасываем кэш через ipconfig /flushdns: это надёжно работает
+        // только из-под администратора (манифест exe это обеспечивает).
+        if was_active {
+            if let Err(e) = self.flush_dns_cache_for("выключение VPN") {
+                if restore_err.is_none() {
+                    restore_err = Some(e);
+                }
+            }
         }
         {
             let mut inner = self.lock_inner();
@@ -1511,11 +1520,18 @@ impl AppState {
                 settings.tun_enabled
             ),
         );
+        // После подъёма VPN приложения должны брать новые адреса, а не
+        // застрявшие в кэше ответы DNS. Сброс не должен отменять уже
+        // успешное подключение, но ошибка обязательно попадёт в журнал.
+        let _ = self.flush_dns_cache_for("включение VPN");
         Ok(())
     }
 
     pub fn connect_blocking(&self) -> Result<(), String> {
         let _op = self.lock_op();
+        // Сбрасываем кэш и перед стартом: приложения не должны успеть
+        // использовать старые адреса до того, как поднимется VPN.
+        let _ = self.flush_dns_cache_for("включение VPN");
         self.start_core_locked(false)
     }
 
@@ -1525,6 +1541,39 @@ impl AppState {
         self.clear_auto_failover_state();
         self.log("info", "Соединение отключено пользователем");
         Ok(())
+    }
+
+    /// Поднять VPN, когда Discord запускается при уже включённой опции
+    /// «Discord через VPN». Вызывается только в момент появления Discord:
+    /// ручное отключение VPN при открытом Discord не должно сразу же
+    /// переподключаться в фоне.
+    pub fn auto_connect_for_discord_blocking(&self) -> Result<bool, String> {
+        {
+            let inner = self.lock_inner();
+            if !inner.settings.discord_helper
+                || !matches!(inner.runtime.phase, CorePhase::Stopped | CorePhase::Error)
+                || inner.active_profile_id.is_none()
+            {
+                return Ok(false);
+            }
+        }
+        let _op = self.lock_op();
+        // Пока ждали op_lock, настройку могли выключить или VPN уже успели
+        // запустить из другого места — повторяем проверку под блокировкой.
+        {
+            let inner = self.lock_inner();
+            if !inner.settings.discord_helper
+                || !matches!(inner.runtime.phase, CorePhase::Stopped | CorePhase::Error)
+                || inner.active_profile_id.is_none()
+            {
+                return Ok(false);
+            }
+        }
+        self.log("info", "Discord запущен: автоматически включаю VPN");
+        let _ = self.flush_dns_cache_for("автозапуск VPN для Discord");
+        self.start_core_locked(false)
+            .map(|_| true)
+            .map_err(|e| format!("Не удалось автоматически включить VPN для Discord: {e}"))
     }
 
     /// Ручной выбор профиля или отключение сбрасывают память автопереключения:
@@ -1603,11 +1652,11 @@ impl AppState {
                 crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
             }
             ShutdownMode::Restart => {
-                // Перезапуск — не выход: новый экземпляр сразу подхватит droute.
+                // Перезапуск — не выход: новый экземпляр сразу подхватит прокси.
             }
             ShutdownMode::Exit => {
-                // Выход из ShelbyThrone — полный сток Discord: снять droute,
-                // вернуть ярлыки, удалить настройки и погасить SOCKS-помощник.
+                // Выход из ShelbyThrone — полный сток Discord: выгрузить
+                // перехват, удалить настройку и погасить локальный шлюз.
                 // Открытый Discord закрывается только на время восстановления
                 // и затем запускается снова уже без прокси-обвязки.
                 match self.restore_discord_stock_blocking(true, false) {
@@ -1627,7 +1676,7 @@ impl AppState {
         self.shutdown_inner(ShutdownMode::Exit);
     }
 
-    /// Остановка ядра перед внутренним перезапуском без снятия droute.
+    /// Остановка ядра перед внутренним перезапуском без снятия Discord-прокси.
     pub fn shutdown_for_restart(&self) {
         self.shutdown_inner(ShutdownMode::Restart);
     }
@@ -2407,6 +2456,54 @@ impl AppState {
             }
         }
         self.log("info", "Настройки сохранены");
+        // При включении «Discord через VPN» сначала поднимаем ядро, и только
+        // потом перезапускаем Discord. Если VPN поднять не удалось, возвращаем
+        // тумблер в выключенное состояние и не трогаем Discord.
+        if !prev_discord_helper && new_settings.discord_helper {
+            let (needs_core, has_profile) = {
+                let inner = self.lock_inner();
+                (
+                    !inner.runtime.phase.is_active() && inner.runtime.sing_box.is_none(),
+                    inner.active_profile_id.is_some(),
+                )
+            };
+            if needs_core {
+                let failure = if !has_profile {
+                    Some("не выбран активный VPN-профиль".to_string())
+                } else {
+                    self.log(
+                        "info",
+                        "Discord через VPN включён: подключаю VPN до перезапуска Discord",
+                    );
+                    let _ = self.flush_dns_cache_for("включение Discord-прокси");
+                    match self.start_core_locked(false) {
+                        Ok(()) => {
+                            self.log("info", "VPN для Discord подключён автоматически");
+                            None
+                        }
+                        Err(e) => Some(e),
+                    }
+                };
+                if let Some(e) = failure {
+                    let rollback = {
+                        let mut inner = self.lock_inner();
+                        inner.settings.discord_helper = false;
+                        self.save_settings_locked(&inner)
+                    };
+                    let msg = format!(
+                        "Discord через VPN не включён: не удалось автоматически подключить VPN: {e}"
+                    );
+                    self.log("error", &msg);
+                    if let Err(save_error) = rollback {
+                        self.log(
+                            "error",
+                            &format!("Не удалось вернуть настройку Discord через VPN: {save_error}"),
+                        );
+                    }
+                    return Err(msg);
+                }
+            }
+        }
         if prev_discord_helper != new_settings.discord_helper {
             let applied = self.apply_discord_helper_after_toggle_blocking();
             if let Err(e) = applied {

@@ -435,7 +435,6 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.tun_stack, TunStack::Mixed);
         assert_eq!(s.config_version, 3);
-        assert_eq!(s.discord_branch, crate::models::DiscordBranch::Electron);
     }
 
     #[test]

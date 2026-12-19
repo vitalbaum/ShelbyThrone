@@ -27,14 +27,23 @@ pub struct RunningProcess {
     pub instances: u32,
 }
 
+/// Один процесс с полным путём. Нужен для поиска любых исполняемых файлов
+/// Discord, в том числе переименованных и установленных вне LocalAppData.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    pub name: String,
+    pub path: String,
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::{OwnedProcess, RunningProcess, TcpConn};
+    use super::{OwnedProcess, ProcessEntry, RunningProcess, TcpConn};
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::NetworkManagement::IpHelper::GetExtendedTcpTable;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -58,8 +67,8 @@ mod imp {
     }
 
     /// Версия из PE-ресурса VERSIONINFO в виде `major.minor.build.revision`.
-    /// Нужна droute для каталогов `phoenix-<версия>`: у Sunbird такой каталог
-    /// может называться просто `app`, и мы подбираем настоящее имя версии.
+    /// Версия из PE-ресурса VERSIONINFO; полезна для диагностики установленных
+    /// клиентов Discord.
     pub fn file_version(path: &Path) -> Option<String> {
         let wide: Vec<u16> = path
             .as_os_str()
@@ -187,7 +196,6 @@ mod imp {
                     | "discord-helper.exe"
                     | "sing-box.exe"
                     | "xray.exe"
-                    | "droute.exe"
                     | "system"
             ) {
                 continue;
@@ -222,6 +230,378 @@ mod imp {
     /// Дубликаты одного приложения объединяются, в строке сохраняется число копий.
     pub fn running_processes() -> Vec<RunningProcess> {
         collect_running_processes(snapshot_processes(), process_path)
+    }
+
+    pub fn process_entries() -> Vec<ProcessEntry> {
+        snapshot_processes()
+            .into_iter()
+            .filter_map(|(pid, name)| {
+                let path = process_path(pid)?;
+                Some(ProcessEntry { pid, name, path })
+            })
+            .collect()
+    }
+
+    /// Top-level visible windows in Z order. The window owner is a better
+    /// hint for the client the user actually uses than every installed
+    /// Discord variant.
+    pub fn visible_window_pids() -> Vec<u32> {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+            unsafe {
+                if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) == 0 {
+                    return 1;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid != 0 {
+                    let pids = &mut *(lparam as *mut Vec<u32>);
+                    pids.push(pid);
+                }
+            }
+            1
+        }
+        let mut pids: Vec<u32> = Vec::new();
+        unsafe {
+            EnumWindows(Some(collect), &mut pids as *mut Vec<u32> as LPARAM);
+        }
+        pids
+    }
+
+    /// PID окна, которое пользователь действительно держал активным.
+    /// `visible_window_pids()` перечисляет окна в Z-порядке, но не говорит,
+    /// какое из нескольких клиентов Discord было в фокусе — этого мало для
+    /// надёжного выбора при перезапуске.
+    pub fn foreground_window_pid() -> Option<u32> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        (pid != 0).then_some(pid)
+    }
+
+    /// Полный путь загруженного в процесс модуля с указанным именем.
+    /// Нужен, чтобы отличить Sunbird (загружает свой `phoenix.dll` в обычный
+    /// процесс Discord Phoenix) от оригинального Phoenix.
+    pub fn module_path(pid: u32, module_name: &str) -> Option<PathBuf> {
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W,
+            TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
+        };
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+            if snap == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut me: MODULEENTRY32W = std::mem::zeroed();
+            me.dwSize = size_of::<MODULEENTRY32W>() as u32;
+            let mut found = None;
+            if Module32FirstW(snap, &mut me) != 0 {
+                loop {
+                    let name = from_wide(&me.szModule);
+                    if name.eq_ignore_ascii_case(module_name) {
+                        let path = from_wide(&me.szExePath);
+                        if !path.is_empty() {
+                            found = Some(PathBuf::from(path));
+                        }
+                        break;
+                    }
+                    if Module32NextW(snap, &mut me) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+
+    /// Загружен ли модуль с таким именем в указанный процесс.
+    pub fn is_module_loaded(pid: u32, module_name: &str) -> bool {
+        module_path(pid, module_name).is_some()
+    }
+
+    /// Загрузить DLL в уже запущенный процесс через CreateRemoteThread(LoadLibraryW).
+    pub fn inject_dll(pid: u32, dll: &Path) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        use windows_sys::Win32::System::Memory::{
+            VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            CreateRemoteThread, GetExitCodeThread, OpenProcess, WaitForSingleObject,
+            PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION,
+            PROCESS_VM_WRITE,
+        };
+
+        if !dll.is_file() {
+            return Err(format!("не найден {}", dll.display()));
+        }
+        unsafe {
+            let wide: Vec<u16> = dll
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let bytes = wide.len() * 2;
+            let process = OpenProcess(
+                PROCESS_CREATE_THREAD
+                    | PROCESS_VM_OPERATION
+                    | PROCESS_VM_WRITE
+                    | PROCESS_QUERY_INFORMATION,
+                0,
+                pid,
+            );
+            if process.is_null() {
+                let e = std::io::Error::last_os_error();
+                return Err(format!("OpenProcess({pid}): {e}"));
+            }
+            let remote = VirtualAllocEx(
+                process,
+                ptr::null(),
+                bytes,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            );
+            if remote.is_null() {
+                let e = std::io::Error::last_os_error();
+                CloseHandle(process);
+                return Err(format!("VirtualAllocEx({pid}): {e}"));
+            }
+            let mut written = 0usize;
+            let ok = WriteProcessMemory(
+                process,
+                remote,
+                wide.as_ptr().cast(),
+                bytes,
+                &mut written,
+            );
+            if ok == 0 || written != bytes {
+                let e = std::io::Error::last_os_error();
+                VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                CloseHandle(process);
+                return Err(format!("WriteProcessMemory({pid}): {e}"));
+            }
+            let kernel = "kernel32.dll"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect::<Vec<u16>>();
+            let kmod = GetModuleHandleW(kernel.as_ptr());
+            let proc = GetProcAddress(kmod, b"LoadLibraryW\0".as_ptr());
+            let Some(proc) = proc else {
+                VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                CloseHandle(process);
+                return Err("GetProcAddress(LoadLibraryW): не найдено".to_string());
+            };
+            let thread = CreateRemoteThread(
+                process,
+                ptr::null(),
+                0,
+                Some(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+                >(proc)),
+                remote,
+                0,
+                ptr::null_mut(),
+            );
+            if thread.is_null() {
+                let e = std::io::Error::last_os_error();
+                VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                CloseHandle(process);
+                return Err(format!("CreateRemoteThread({pid}): {e}"));
+            }
+            let waited = WaitForSingleObject(thread, 8000);
+            let mut exit_code = 0u32;
+            let got_exit = GetExitCodeThread(thread, &mut exit_code);
+            WaitForSingleObject(thread, 0);
+            CloseHandle(thread);
+            VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+            CloseHandle(process);
+            if waited != 0 {
+                return Err(format!("LoadLibraryW({pid}) не завершился вовремя"));
+            }
+            if got_exit == 0 || exit_code == 0 {
+                return Err(format!(
+                    "LoadLibraryW({pid}) вернул 0 (ошибка WinAPI {})",
+                    GetLastError()
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    /// Запустить exe приостановленным и поставить загрузку DLL в локальную
+    /// очередь APC его главного потока. APC выполняются загрузчиком до точки
+    /// входа, поэтому наша DLL успевает перехватить точку входа и инициализирует
+    /// хуки вне loader lock раньше всего кода приложения. Это тот же нативный
+    /// приём, который использует Droute, но здесь он часть собственного
+    /// лаунчера ShelbyThrone.
+    pub fn launch_suspended_injected(exe: &Path, dll: &Path) -> Result<u32, String> {
+        launch_suspended_injected_modules(exe, &[dll.to_path_buf()])
+    }
+
+    pub fn launch_suspended_injected_modules(exe: &Path, modules: &[PathBuf]) -> Result<u32, String> {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+        use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetModuleHandleW, GetProcAddress,
+        };
+        use windows_sys::Win32::System::Memory::{
+            VirtualAllocEx, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, QueueUserAPC, ResumeThread, TerminateProcess, CREATE_SUSPENDED,
+            PROCESS_INFORMATION, STARTUPINFOW,
+        };
+
+        if !exe.is_file() {
+            return Err(format!("не найден {}", exe.display()));
+        }
+        if modules.is_empty() {
+            return Err("не указаны загружаемые модули".to_string());
+        }
+        for module in modules {
+            if !module.is_file() {
+                return Err(format!("не найден модуль {}", module.display()));
+            }
+        }
+        let exe_wide: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut command: Vec<u16> = format!("\"{}\"", exe.display())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
+        let cwd_wide: Vec<u16> = cwd
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let ok = CreateProcessW(
+                exe_wide.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                CREATE_SUSPENDED,
+                ptr::null(),
+                cwd_wide.as_ptr(),
+                &si,
+                &mut pi,
+            );
+            if ok == 0 {
+                return Err(format!(
+                    "CreateProcessW({}): {}",
+                    exe.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let pid = pi.dwProcessId;
+            let kernel: Vec<u16> = "kernel32.dll"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let kmod = GetModuleHandleW(kernel.as_ptr());
+            let load_library = if kmod.is_null() {
+                None
+            } else {
+                GetProcAddress(kmod, b"LoadLibraryW\0".as_ptr())
+            };
+            let mut failure: Option<String> = None;
+            if let Some(load_library) = load_library {
+                let callback: unsafe extern "system" fn(usize) =
+                    std::mem::transmute(load_library);
+                for module in modules {
+                    let path: Vec<u16> = module
+                        .as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let bytes = path.len() * 2;
+                    let remote = VirtualAllocEx(
+                        pi.hProcess,
+                        ptr::null(),
+                        bytes,
+                        MEM_COMMIT | MEM_RESERVE,
+                        PAGE_READWRITE,
+                    );
+                    if remote.is_null() {
+                        failure = Some(format!(
+                            "VirtualAllocEx({pid}) для {}: {}",
+                            module.display(),
+                            std::io::Error::last_os_error()
+                        ));
+                        break;
+                    }
+                    let mut written = 0usize;
+                    if WriteProcessMemory(
+                        pi.hProcess,
+                        remote,
+                        path.as_ptr().cast(),
+                        bytes,
+                        &mut written,
+                    ) == 0
+                        || written != bytes
+                    {
+                        failure = Some(format!(
+                            "WriteProcessMemory({pid}) для {}: {}",
+                            module.display(),
+                            std::io::Error::last_os_error()
+                        ));
+                        break;
+                    }
+                    if QueueUserAPC(Some(callback), pi.hThread, remote as usize) == 0 {
+                        failure = Some(format!(
+                            "QueueUserAPC({pid}) для {}: {}",
+                            module.display(),
+                            std::io::Error::last_os_error()
+                        ));
+                        break;
+                    }
+                    // The APC owns the remote path until the loader executes it.
+                    // The allocation lives only as long as this child process.
+                }
+            } else {
+                failure = Some("GetProcAddress(LoadLibraryW): не найдено".to_string());
+            }
+            if failure.is_none() && ResumeThread(pi.hThread) == u32::MAX {
+                failure = Some(format!(
+                    "ResumeThread({pid}): {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if let Some(error) = failure {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return Err(format!("{}: {error}", exe.display()));
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            Ok(pid)
+        }
     }
 
     /// Убрать оставшиеся после падения/перезапуска Wintun-адаптеры ShelbyThrone.
@@ -577,7 +957,7 @@ pub use imp::*;
 #[cfg(not(windows))]
 mod imp {
     use super::{OwnedProcess, RunningProcess, TcpConn};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     pub fn process_path(_pid: u32) -> Option<String> {
         None
@@ -596,6 +976,27 @@ mod imp {
     }
     pub fn running_processes() -> Vec<RunningProcess> {
         Vec::new()
+    }
+    pub fn process_entries() -> Vec<super::ProcessEntry> {
+        Vec::new()
+    }
+    pub fn visible_window_pids() -> Vec<u32> {
+        Vec::new()
+    }
+    pub fn foreground_window_pid() -> Option<u32> {
+        None
+    }
+    pub fn is_module_loaded(_pid: u32, _module_name: &str) -> bool {
+        false
+    }
+    pub fn module_path(_pid: u32, _module_name: &str) -> Option<PathBuf> {
+        None
+    }
+    pub fn inject_dll(_pid: u32, _dll: &Path) -> Result<(), String> {
+        Err("инъекция DLL поддерживается только в Windows".to_string())
+    }
+    pub fn launch_suspended_injected(_exe: &Path, _dll: &Path) -> Result<u32, String> {
+        Err("инъекция DLL поддерживается только в Windows".to_string())
     }
     pub fn remove_stale_tun_adapters() -> Vec<String> {
         Vec::new()
@@ -665,21 +1066,47 @@ pub fn shell_execute_runas(_exe: &Path, _args: &str) -> Result<(), String> {
     Err("Перезапуск с правами администратора поддерживается только в Windows.".to_string())
 }
 
-/// Сбросить кэш DNS-клиента Windows (то же, что `ipconfig /flushdns`).
-/// Нужен после остановки VPN, чтобы приложения не получили адреса,
-/// разрешённые через уже выключенный туннель.
+/// Принудительно сбросить DNS-кэш Windows через `ipconfig /flushdns`.
+///
+/// Возвращаем ошибку, если команда не запустилась, завершилась с ненулевым
+/// кодом или по таймауту. `DnsFlushResolverCache` не используем: без прав
+/// администратора он может вернуть `true`, фактически не очистив кэш.
 #[cfg(windows)]
-pub fn flush_dns_cache() -> bool {
-    #[link(name = "dnsapi")]
-    unsafe extern "system" {
-        fn DnsFlushResolverCache() -> i32;
+pub fn flush_dns_cache() -> Result<(), String> {
+    let system_root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let ipconfig = system_root.join("System32").join("ipconfig.exe");
+    let output = crate::util::run_cmd(
+        &ipconfig,
+        &["/flushdns"],
+        std::time::Duration::from_secs(15),
+    )?;
+    if output.success {
+        return Ok(());
     }
-    unsafe { DnsFlushResolverCache() != 0 }
+    let detail = output
+        .combined_tail(4)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let detail = crate::util::truncate_chars(&detail, 400);
+    let timed_out = if output.timed_out { " (таймаут)" } else { "" };
+    Err(format!(
+        "ipconfig /flushdns не выполнен{timed_out}: {}",
+        if detail.is_empty() {
+            format!("код выхода {:?}", output.code)
+        } else {
+            detail
+        }
+    ))
 }
 
 #[cfg(not(windows))]
-pub fn flush_dns_cache() -> bool {
-    false
+pub fn flush_dns_cache() -> Result<(), String> {
+    Err("Сброс DNS-кэша через ipconfig поддерживается только в Windows.".to_string())
 }
 
 /// Вывод `ipconfig /displaydns` — кэш DNS Windows (для сопоставления IP → домен в сканере).

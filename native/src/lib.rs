@@ -5,7 +5,7 @@ pub mod autostart;
 pub mod config_singbox;
 pub mod config_xray;
 pub mod discord_helper;
-pub mod discord_droute;
+pub mod discord_proxy;
 pub mod doctor;
 pub mod http;
 pub mod latency;

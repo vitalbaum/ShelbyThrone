@@ -1,26 +1,32 @@
-//! Локальная проверка полного цикла Discord без окна ShelbyThrone.
+//! Локальная проверка полного цикла Discord-прокси без окна ShelbyThrone.
 //!
 //! Запускается на отдельном `SHELBY_DATA_DIR` и настоящих установленных
 //! клиентах Discord. Перед запуском нужный Discord уже должен быть открыт.
 //! Ничего не публикует и не меняет settings пользователя в основном каталоге.
 
-use shelbythrone_lib::discord_droute;
+use shelbythrone_lib::discord_proxy;
 use shelbythrone_lib::state::AppState;
 use std::thread::sleep;
 use std::time::Duration;
 
 fn dump(label: &str, state: &AppState) {
     let settings = state.current_settings();
+    let status = discord_proxy::client_status();
+    let injected: Vec<_> = discord_proxy::running_clients()
+        .into_iter()
+        .filter(|c| c.injected)
+        .map(|c| format!("{} (PID {})", c.label, c.pid))
+        .collect();
     println!(
-        "[{label}] helper={} running={} detected={:?} pending={:?} integration={} remaining={:?}",
+        "[{label}] enabled={} installed={:?} active={:?} pending={:?} running={} config={} injected={:?}",
         settings.discord_helper,
-        discord_droute::discord_running(),
-        discord_droute::detected_clients(),
-        discord_droute::pending_clients(),
-        discord_droute::any_integration_installed(&state.data_dir),
-        discord_droute::droute_artifacts_remaining(&state.data_dir),
+        status.installed,
+        status.active,
+        status.pending,
+        status.running,
+        discord_proxy::runtime_installed(&state.resources_dir),
+        injected,
     );
-    println!("[{label}] running_clients={:?}", discord_droute::running_clients());
 }
 
 fn main() {
@@ -34,7 +40,11 @@ fn main() {
         enabled.discord_helper = true;
         let result = state.update_settings(enabled);
         println!("enable_result={result:?}");
-        sleep(Duration::from_secs(4));
+        let settle = std::time::Instant::now() + Duration::from_secs(4);
+        while std::time::Instant::now() < settle {
+            sleep(Duration::from_millis(200));
+            let _ = state.maintain_discord_proxy_blocking();
+        }
         dump("after-enable", &state);
 
         if let Ok(secs) = std::env::var("SHELBY_HOLD_SECS") {

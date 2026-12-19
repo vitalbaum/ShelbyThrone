@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -24,44 +24,6 @@ use shelbythrone_lib::updates::{self, ComponentId, StagedAppUpdate, UpdateInfo};
 use shelbythrone_lib::win::{self, RunningProcess};
 
 slint::include_modules!();
-
-/// Один фоновый наблюдатель: если Discord был открыт в момент включения
-/// или выключения интеграции, дождётся его закрытия и сам применит
-/// (или снимет) droute без перезапуска ShelbyThrone.
-static DISCORD_WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-fn ensure_discord_apply_when_closed(state: Arc<AppState>) {
-    if DISCORD_WATCH_ACTIVE.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = std::thread::Builder::new()
-        .name("shelby-discord-retry".into())
-        .spawn(move || {
-            loop {
-                let settings = state.current_settings();
-                if state.shutdown_started.load(Ordering::SeqCst) {
-                    break;
-                }
-                if settings.discord_helper {
-                    if shelbythrone_lib::discord_droute::pending_clients().is_empty() {
-                        break;
-                    }
-                } else if !shelbythrone_lib::discord_droute::any_integration_installed(
-                    &state.data_dir,
-                ) {
-                    break;
-                }
-                // apply сам закроет открытый Discord и откроет его снова:
-                // с droute при включении или полностью в стоке при выключении.
-                match state.apply_discord_helper_blocking() {
-                    Ok(msg) => state.log("info", &format!("Discord / droute: {msg}")),
-                    Err(e) => state.log("warn", &format!("Discord / droute: {e}")),
-                }
-                break;
-            }
-            DISCORD_WATCH_ACTIVE.store(false, Ordering::SeqCst);
-        });
-}
 
 #[derive(Default)]
 struct UpdateState {
@@ -137,8 +99,8 @@ pub struct LaunchOptions {
     pub dialog: Option<String>,
     /// Не запускать автоматическую проверку обновлений (для скриншотов и тестов).
     pub skip_update_check: bool,
-    /// Служебный режим для скриншотов/диагностики: не трогать droute и
-    /// SOCKS-помощник Discord при старте.
+    /// Служебный режим для скриншотов/диагностики: не трогать Discord-прокси
+    /// и его локальный шлюз при старте.
     pub skip_discord_bootstrap: bool,
     /// Запуск после UAC-перезапуска: включить TUN перед первым кадром.
     pub elevate_for_tun: bool,
@@ -167,6 +129,9 @@ struct Controller {
     saved_until: Option<Instant>,
     connect_busy: bool,
     import_busy: bool,
+    /// Пользователь подтвердил переключение Discord: пока идёт применение
+    /// настройки, показываем в интерфейсе, что Discord сейчас перезапустится.
+    discord_restarting: bool,
 
     domain_kind: DomainKind,
     domain_error: String,
@@ -275,6 +240,7 @@ impl Controller {
             saved_until: None,
             connect_busy: false,
             import_busy: false,
+            discord_restarting: false,
             domain_kind,
             domain_error: String::new(),
             app_error: String::new(),
@@ -738,6 +704,7 @@ impl Controller {
             }
             BgMsg::SettingsSaved(result) => {
                 self.settings_busy = false;
+                self.discord_restarting = false;
                 match result {
                     Ok(()) => {
                         self.refresh_snapshot();
@@ -753,14 +720,6 @@ impl Controller {
                                 self.saved_until = Some(Instant::now() + Duration::from_millis(2200));
                                 self.saved_seq += 1;
                             }
-                        }
-                        if shelbythrone_lib::discord_droute::discord_running()
-                            && (current.discord_helper
-                                || shelbythrone_lib::discord_droute::any_integration_installed(
-                                    &self.state.data_dir,
-                                ))
-                        {
-                            ensure_discord_apply_when_closed(self.state.clone());
                         }
                     }
                     Err(e) => {
@@ -1134,29 +1093,7 @@ impl Controller {
             RouteMode::Direct => "VPN выключен — списки не применяются".to_string(),
         };
 
-        let electron_version = snap
-            .cores
-            .droute_electron
-            .version
-            .clone()
-            .unwrap_or_else(|| "не установлен".to_string());
-        let phoenix_version = snap
-            .cores
-            .droute_phoenix
-            .version
-            .clone()
-            .unwrap_or_else(|| "не установлен".to_string());
-        let client_status = shelbythrone_lib::discord_droute::client_status();
-        let clients = &client_status.clients;
-        let electron_detected = clients
-            .iter()
-            .any(|c| c.kind == shelbythrone_lib::discord_droute::ClientKind::Electron);
-        let phoenix_detected = clients
-            .iter()
-            .any(|c| c.kind == shelbythrone_lib::discord_droute::ClientKind::Phoenix);
-        let missing_resources = (electron_detected && !snap.cores.droute_electron.available)
-            || (phoenix_detected && !snap.cores.droute_phoenix.available);
-        let pending = &client_status.pending;
+        let client_status = shelbythrone_lib::discord_proxy::client_status();
         let active_clients = if settings.discord_helper {
             client_status.active.clone()
         } else {
@@ -1168,63 +1105,57 @@ impl Controller {
         } else {
             active_names
         };
-        let discord_version = if electron_detected {
-            electron_version.clone()
-        } else {
-            phoenix_version.clone()
-        };
-        let (discord_status_title, discord_status_detail) = if !settings.discord_helper {
+        let (discord_status_title, discord_status_detail) = if self.discord_restarting {
+            (
+                "Перезапускаю Discord…".to_string(),
+                if settings.discord_helper {
+                    "Сначала подключаю VPN, затем Discord закроется и откроется автоматически с перехватом трафика.".to_string()
+                } else {
+                    "Discord закроется и откроется автоматически в обычном режиме.".to_string()
+                },
+            )
+        } else if !settings.discord_helper {
             (
                 "Discord через VPN выключен".to_string(),
-                "Discord работает без патчей и подчиняется общим правилам маршрутизации.".to_string(),
+                "Discord работает в обычном режиме; перехват и шлюз не используются.".to_string(),
             )
-        } else if clients.is_empty() {
+        } else if client_status.installed.is_empty() {
             (
                 "Discord не найден".to_string(),
-                "Установите Discord Electron, Phoenix или Sunbird и перезапустите ShelbyThrone.".to_string(),
+                "Установите или запустите Discord — ShelbyThrone найдёт его процессы автоматически.".to_string(),
             )
-        } else if missing_resources {
+        } else if matches!(phase, CorePhase::Starting) {
             (
-                "droute не найден".to_string(),
-                "Откройте вкладку «Обновления» и обновите droute.".to_string(),
+                "Подключаю VPN для Discord…".to_string(),
+                "VPN-ядро запускается. Открытый Discord перезапустится автоматически, когда VPN будет готов.".to_string(),
             )
-        } else if !pending.is_empty() {
-            if client_status.running {
-                (
-                    "Применяю droute…".to_string(),
-                    format!(
-                        "ShelbyThrone закроет и снова откроет Discord, чтобы применить интеграцию. Ожидают: {}.",
-                        pending.join(", ")
-                    ),
-                )
-            } else {
-                (
-                    "droute готов к запуску".to_string(),
-                    format!(
-                        "Откройте Discord — интеграция применится автоматически. Ожидают: {}.",
-                        pending.join(", ")
-                    ),
-                )
-            }
+        } else if phase != CorePhase::Running {
+            (
+                "VPN для Discord не подключён".to_string(),
+                "Нажмите «Подключить» на главной. После запуска VPN трафик Discord пойдёт через него.".to_string(),
+            )
+        } else if !client_status.pending.is_empty() {
+            (
+                "Подключаю Discord…".to_string(),
+                format!(
+                    "Загружаю собственный модуль перехвата в процессы: {}.",
+                    client_status.pending.join(", ")
+                ),
+            )
         } else if !active_clients.is_empty() {
             (
-                "droute активен".to_string(),
-                "Голос, видео и демонстрация экрана идут через VPN.".to_string(),
-            )
-        } else if client_status.running {
-            (
-                "droute не активен".to_string(),
-                "Запущенный Discord не использует droute. Закройте его и откройте снова.".to_string(),
+                "Discord через VPN активен".to_string(),
+                "Весь TCP- и UDP-трафик Discord идёт через VPN без TUN и системного прокси.".to_string(),
             )
         } else {
             (
-                "droute готов к запуску".to_string(),
-                "Discord закрыт. Откройте его — интеграция уже установлена, весь трафик пойдёт через VPN."
-                    .to_string(),
+                "Discord готов к запуску".to_string(),
+                "Откройте Discord — ShelbyThrone автоматически направит его трафик через VPN.".to_string(),
             )
         };
         let discord_clients = format!("Активный клиент: {active_text}");
-        let discord_active = !active_clients.is_empty();
+        let discord_active =
+            settings.discord_helper && phase == CorePhase::Running && !active_clients.is_empty();
 
         let app_state = self.update_states.get(&ComponentId::App);
         let app_info = app_state.and_then(|s| s.info.as_ref());
@@ -1411,14 +1342,8 @@ impl Controller {
             server_note: server_note.into(),
             internet_note: internet_note.into(),
             discord_enabled: settings.discord_helper,
-            discord_branch: settings.discord_branch.as_str().into(),
-            discord_electron_detected: electron_detected,
-            discord_phoenix_detected: phoenix_detected,
             discord_status_title: discord_status_title.into(),
             discord_status_detail: discord_status_detail.into(),
-            discord_version: discord_version.into(),
-            discord_electron_version: electron_version.into(),
-            discord_phoenix_version: phoenix_version.into(),
             discord_clients: discord_clients.into(),
             discord_active,
             save_state: save_state.into(),
@@ -1695,8 +1620,6 @@ impl Controller {
                     progress: progress.into(),
                     channel: match id {
                         ComponentId::SingBox | ComponentId::Xray => "стабильный",
-                        ComponentId::DrouteElectron => "Electron",
-                        ComponentId::DroutePhoenix => "Phoenix · RC",
                         ComponentId::App => "",
                     }
                     .into(),
@@ -1839,11 +1762,7 @@ impl Controller {
                 self.apply_settings_edit(s);
             }
             "setting" => self.setting_action(arg),
-            "discord" => {
-                let mut s = self.current_settings();
-                s.discord_helper = arg == "true";
-                self.apply_settings_edit(s);
-            }
+            "discord" => self.toggle_discord(arg == "true"),
             "domain-kind" => {
                 self.domain_kind = next_domain_kind(self.domain_kind);
             }
@@ -1907,6 +1826,60 @@ impl Controller {
             }
             _ => {}
         }
+    }
+
+    fn toggle_discord(&mut self, enabled: bool) {
+        if self.settings_busy {
+            return;
+        }
+        let mut settings = self.current_settings();
+        if settings.discord_helper == enabled {
+            return;
+        }
+        let phase = self.snapshot.status.phase;
+        let vpn_active = matches!(phase, CorePhase::Running | CorePhase::Starting);
+        if enabled && !vpn_active && self.snapshot.active_profile_id.is_none() {
+            self.dialog = "profiles".into();
+            self.toast(
+                "warn",
+                "Сначала добавьте VPN-профиль",
+                "Без профиля VPN не сможет подключиться, а Discord через VPN не заработает.",
+            );
+            return;
+        }
+        let discord_running = shelbythrone_lib::discord_proxy::client_status().running;
+        if discord_running {
+            let message = if enabled {
+                if vpn_active {
+                    "Discord сейчас перезапустится, чтобы включить перехват трафика через VPN. Окно Discord закроется и откроется автоматически."
+                } else {
+                    "ShelbyThrone сначала подключит VPN, затем перезапустит Discord. Окно Discord закроется и откроется автоматически."
+                }
+            } else {
+                "Discord сейчас перезапустится, чтобы выключить перехват. Окно Discord закроется и откроется автоматически в обычном режиме."
+            };
+            if !confirm("Перезапустить Discord?", message) {
+                return;
+            }
+            self.toast(
+                "warn",
+                "Перезапускаю Discord",
+                if enabled {
+                    "Сначала подключаю VPN. Discord закроется и откроется автоматически."
+                } else {
+                    "Discord закроется и откроется автоматически в обычном режиме."
+                },
+            );
+        } else if enabled && !vpn_active {
+            self.toast(
+                "warn",
+                "Подключаю VPN для Discord",
+                "После запуска VPN откройте Discord — его трафик сразу пойдёт через VPN.",
+            );
+        }
+        self.discord_restarting = discord_running;
+        settings.discord_helper = enabled;
+        self.apply_settings_edit(settings);
     }
 
     fn open_dialog(&mut self, name: &str) {
@@ -2763,25 +2736,16 @@ impl Controller {
         self.quit_started = true;
         self.tray_state = None;
         let _ = self.ui.hide();
-        // Выход полностью снимает droute и возвращает Discord в сток. Если
-        // Discord был открыт, он закроется лишь на время очистки и откроется
-        // снова уже в обычном режиме.
+        // Выход выгружает перехват и возвращает Discord в сток. Если Discord
+        // был открыт, он закроется лишь на время очистки и откроется снова
+        // уже в обычном режиме.
         self.state.shutdown();
         let _ = slint::quit_event_loop();
     }
 
     fn handle_tray(&mut self, cmd: tray::TrayCommand) {
         match cmd {
-            tray::TrayCommand::ToggleWindow => {
-                if self.ui.window().is_visible() {
-                    let _ = self.ui.hide();
-                } else {
-                    let _ = self.ui.show();
-                }
-            }
-            tray::TrayCommand::ShowWindow => {
-                let _ = self.ui.show();
-            }
+            tray::TrayCommand::ShowWindow => self.show_main_window(),
             tray::TrayCommand::ToggleConnection => self.act_toggle(),
             tray::TrayCommand::SetMode(mode) => {
                 let mut s = self.current_settings();
@@ -2794,6 +2758,36 @@ impl Controller {
             tray::TrayCommand::Restart => self.restart_app(),
             tray::TrayCommand::Quit => self.request_quit(),
         }
+    }
+
+    fn show_main_window(&mut self) {
+        let _ = self.ui.show();
+        #[cfg(windows)]
+        if let Some(hwnd) = window_hwnd(&self.ui) {
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+                };
+                let hwnd = hwnd as *mut core::ffi::c_void;
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn window_hwnd(ui: &MainWindow) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window_handle = ui.window().window_handle();
+    let handle = window_handle.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
     }
 }
 
@@ -2889,25 +2883,70 @@ fn spawn_background_tasks(state: Arc<AppState>, skip_discord_bootstrap: bool) {
                 }
             });
     }
-    // droute и локальный SOCKS-помощник Discord.
+    // Discord-прокси: начальное применение и постоянный наблюдатель. Он
+    // загружает наш модуль в процессы Discord, появившиеся уже после
+    // включения опции, и поддерживает локальный SOCKS5-шлюз живым.
     if !skip_discord_bootstrap {
         let st = state.clone();
         let _ = std::thread::Builder::new()
-            .name("shelby-discord-helper".into())
+            .name("shelby-discord-proxy".into())
             .spawn(move || {
-                match st.apply_discord_helper_blocking() {
-                    Ok(msg) => st.log("info", &format!("Discord / droute: {msg}")),
-                    Err(e) => {
-                        st.log("warn", &format!("Помощник Discord: {e}"));
+                // Если Discord уже запущен при старте ShelbyThrone, сначала
+                // поднимаем VPN, чтобы перехват не перезапускал клиент в момент,
+                // когда локальный шлюз ядра ещё не готов.
+                let mut discord_was_running =
+                    shelbythrone_lib::discord_proxy::discord_running();
+                if discord_was_running {
+                    match st.auto_connect_for_discord_blocking() {
+                        Ok(true) => st.log(
+                            "info",
+                            "Discord уже запущен: VPN подключён автоматически",
+                        ),
+                        Ok(false) => {}
+                        Err(e) => st.log("warn", &format!("Discord-прокси: {e}")),
                     }
                 }
-                if shelbythrone_lib::discord_droute::discord_running()
-                    && (st.current_settings().discord_helper
-                        || shelbythrone_lib::discord_droute::any_integration_installed(
-                            &st.data_dir,
-                        ))
-                {
-                    ensure_discord_apply_when_closed(st.clone());
+                match st.apply_discord_helper_blocking() {
+                    Ok(msg) => st.log("info", &format!("Discord-прокси: {msg}")),
+                    Err(e) => {
+                        st.log("warn", &format!("Discord-прокси: {e}"));
+                    }
+                }
+                let mut last_message = String::new();
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if st.shutdown_started.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let discord_running =
+                        shelbythrone_lib::discord_proxy::discord_running();
+                    if discord_running && !discord_was_running {
+                        // Повод для автоподключения — именно появление Discord,
+                        // а не каждый тик наблюдателя. Иначе ручное отключение
+                        // VPN при открытом Discord сразу бы отменялось.
+                        match st.auto_connect_for_discord_blocking() {
+                            Ok(true) => st.log(
+                                "info",
+                                "Discord запущен: VPN подключён автоматически",
+                            ),
+                            Ok(false) => {}
+                            Err(e) => st.log("warn", &format!("Discord-прокси: {e}")),
+                        }
+                    }
+                    discord_was_running = discord_running;
+                    let (ok, message) = match st.maintain_discord_proxy_blocking() {
+                        Ok(message) => (true, message),
+                        Err(error) => (false, error),
+                    };
+                    if message.is_empty() {
+                        last_message.clear();
+                    } else if message != last_message {
+                        st.log(
+                            if ok { "info" } else { "warn" },
+                            &format!("Discord-прокси: {message}"),
+                        );
+                        last_message = message;
+                    }
                 }
             });
     }
@@ -2965,18 +3004,11 @@ pub fn run(state: Arc<AppState>, opts: &LaunchOptions) -> Result<(), slint::Plat
     }
     let ui = MainWindow::new()?;
     let controller = Controller::new(ui.clone_strong(), state.clone(), opts);
-    // Крестик окна завершает приложение полностью, а не оставляет процесс
-    // висеть в трее. Для сворачивания без выхода есть отдельный пункт меню
-    // «Свернуть в трей».
-    {
-        let weak = Rc::downgrade(&controller);
-        ui.window().on_close_requested(move || {
-            if let Some(c) = weak.upgrade() {
-                c.borrow_mut().request_quit();
-            }
-            slint::CloseRequestResponse::HideWindow
-        });
-    }
+    // Крестик только скрывает окно: ShelbyThrone остаётся в трее вместе с VPN.
+    // Полный выход с возвратом Discord в исходное состояние — пункт «Выход»
+    // в меню трея или в меню приложения.
+    ui.window()
+        .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
     let start_hidden = opts.minimized || state.current_settings().start_minimized;
     if !start_hidden {
         ui.show()?;
@@ -3223,8 +3255,6 @@ fn component_id_from_key(key: &str) -> Option<ComponentId> {
         "app" => Some(ComponentId::App),
         "sing-box" => Some(ComponentId::SingBox),
         "xray" => Some(ComponentId::Xray),
-        "droute-electron" => Some(ComponentId::DrouteElectron),
-        "droute-phoenix" => Some(ComponentId::DroutePhoenix),
         _ => None,
     }
 }
@@ -3234,8 +3264,6 @@ fn core_info<'a>(snap: &'a AppSnapshot, id: ComponentId) -> Option<&'a CoreInfo>
         ComponentId::App => None,
         ComponentId::SingBox => Some(&snap.cores.sing_box),
         ComponentId::Xray => Some(&snap.cores.xray),
-        ComponentId::DrouteElectron => Some(&snap.cores.droute_electron),
-        ComponentId::DroutePhoenix => Some(&snap.cores.droute_phoenix),
     }
 }
 
