@@ -272,8 +272,8 @@ impl DiscordBranch {
     }
     pub fn title(self) -> &'static str {
         match self {
-            DiscordBranch::Electron => "Electron",
-            DiscordBranch::Phoenix => "Phoenix",
+            DiscordBranch::Electron => "Electron (обычный)",
+            DiscordBranch::Phoenix => "Phoenix / Sunbird",
         }
     }
 }
@@ -911,4 +911,18 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DiscordBranch;
+
+    #[test]
+    fn discord_branch_labels_name_regular_electron_and_keep_phoenix() {
+        assert_eq!(DiscordBranch::Electron.title(), "Electron (обычный)");
+        assert_eq!(DiscordBranch::Phoenix.title(), "Phoenix / Sunbird");
+        // Сохранённые настройки и внутренние ключи не меняются.
+        assert_eq!(DiscordBranch::Electron.as_str(), "electron");
+        assert_eq!(DiscordBranch::Phoenix.as_str(), "phoenix");
+    }
 }

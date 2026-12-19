@@ -3,6 +3,7 @@ import { ScrollView } from "std-widgets.slint";
 import {
     Card, SoftPanel, Icon, AppButton, ToggleSwitch, StatusBadge, Tag,
     SegmentButton, SettingsTab, KickerText, InputField, ToggleRow, ThinDivider, FieldLabel, HintText,
+    DiscordBranchToggle,
 } from "widgets.slint";
 
 export component OptionCard inherits Rectangle {
@@ -461,28 +462,15 @@ export component DiscordSettingsCard inherits Card {
             font-family: "Inter"; font-size: 11.5px; font-weight: 600; color: Theme.ink;
         }
         Text {
-            text: "Electron и Phoenix / Sunbird — разные компоненты droute. Одновременно включается только выбранная ветка.";
+            text: "Electron (обычный) и Phoenix / Sunbird — разные компоненты droute. Тумблер выбирает одну ветку; переключать его можно в любой момент, даже если вторая ветка сейчас не установлена.";
             font-family: "Inter"; font-size: 10.5px; color: Theme.muted;
             wrap: word-wrap; line-height-factor: 1.18;
         }
         Rectangle { height: 8px; background: transparent; }
-        HorizontalLayout {
-            spacing: 8px;
-            SegmentButton {
-                label: "Electron";
-                has-icon: false;
-                active: Data.view.discord-branch == "electron";
-                enabled: Data.view.discord-electron-detected;
-                clicked => { Actions.act("discord-branch", "electron"); }
-            }
-            SegmentButton {
-                label: "Phoenix / Sunbird";
-                has-icon: false;
-                active: Data.view.discord-branch == "phoenix";
-                enabled: Data.view.discord-phoenix-detected;
-                clicked => { Actions.act("discord-branch", "phoenix"); }
-            }
-            Rectangle { horizontal-stretch: 1; background: transparent; }
+        DiscordBranchToggle {
+            phoenix: Data.view.discord-branch == "phoenix";
+            enabled: !Data.view.settings-busy;
+            changed(v) => { Actions.act("discord-branch", v ? "phoenix" : "electron"); }
         }
         Rectangle { height: 10px; background: transparent; }
         Rectangle {
@@ -513,7 +501,7 @@ export component DiscordSettingsCard inherits Card {
             }
         }
         Rectangle { height: 13px; background: transparent; }
-        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. Выключите его, чтобы Discord снова подчинялся общим правилам. Если Discord был открыт, после выбора ShelbyThrone сам закроет его, применит droute выбранной ветки и запустит Discord снова. Нажмите выбранную ветку ещё раз, чтобы переустановить droute и перезапустить Discord."; }
+        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. Выключите его, чтобы Discord снова подчинялся общим правилам. Тумблер ветки можно переключать в любой момент: ShelbyThrone закроет открытый Discord, применит droute выбранной ветки и запустит её снова. Если выбранный Discord не установлен, выбор сохранится; после его установки переключите ветку или перезапустите ShelbyThrone."; }
     }
 }
 

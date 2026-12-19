@@ -324,6 +324,16 @@ pub fn detected_clients() -> Vec<DetectedClient> {
     out
 }
 
+/// Есть ли установленный клиент выбранной ветки. Выбор ветки от этого не
+/// зависит: тумблер можно переключить заранее, но перезапустить отсутствующий
+/// клиент нельзя.
+pub fn branch_available(branch: DiscordBranch) -> bool {
+    detected_clients().into_iter().any(|client| match client.kind {
+        ClientKind::Electron => branch == DiscordBranch::Electron,
+        ClientKind::Phoenix => branch == DiscordBranch::Phoenix,
+    })
+}
+
 /// Клиенты выбранной ветки, для которых droute ещё не установлен.
 pub fn pending_clients(branch: DiscordBranch) -> Vec<&'static str> {
     detected_clients()
@@ -357,6 +367,14 @@ pub fn other_branch_installed(branch: DiscordBranch, data_dir: &Path) -> bool {
             .iter()
             .any(|(root, _)| electron_root_is_patched(root)),
     }
+}
+
+/// Установлен ли какой-либо droute (для выбранной или для другой ветки).
+/// Нужен, когда выбранный клиент не найден: старую интеграцию всё равно
+/// нужно снять, иначе ярлыки продолжат запускать невыбранный Discord.
+pub fn any_integration_installed(data_dir: &Path) -> bool {
+    other_branch_installed(DiscordBranch::Electron, data_dir)
+        || other_branch_installed(DiscordBranch::Phoenix, data_dir)
 }
 
 pub fn discord_running() -> bool {
@@ -964,6 +982,32 @@ pub fn apply(
         DiscordBranch::Phoenix => phoenix_root.is_some(),
     };
     if !selected_found {
+        if discord_running() {
+            if any_integration_installed(data_dir) {
+                return Err(format!(
+                    "Discord {} не найден. Закройте Discord — ShelbyThrone снимет прежний droute и применит выбранную ветку.",
+                    branch.title()
+                ));
+            }
+            parts.push(format!(
+                "Discord {} не найден — droute для этой ветки не нужен",
+                branch.title()
+            ));
+            return Ok(parts.join("; "));
+        }
+        // Клиент выбранной ветки мог быть удалён после установки droute.
+        // Снимаем любую прежнюю интеграцию: оставлять droute другой ветки
+        // при выбранной отсутствующей ветке нельзя.
+        if any_integration_installed(data_dir) {
+            parts.push(uninstall_all(resources_dir, data_dir));
+            if any_integration_installed(data_dir) {
+                return Err(format!(
+                    "Discord {} не найден, а прежний droute снять не удалось: {}",
+                    branch.title(),
+                    util::truncate_chars(&parts.join("; "), 800)
+                ));
+            }
+        }
         parts.push(format!(
             "Discord {} не найден — droute для этой ветки не нужен",
             branch.title()

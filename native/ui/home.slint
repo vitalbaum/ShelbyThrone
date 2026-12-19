@@ -1,7 +1,7 @@
 import { Theme, Data, Actions, View } from "data.slint";
 import {
     Card, SoftPanel, Icon, AppButton, ToggleSwitch, StatusBadge, Dot,
-    SegmentButton, KickerText, Tag,
+    SegmentButton, KickerText, Tag, DiscordBranchToggle,
 } from "widgets.slint";
 
 // Левая карточка подключения. Кнопка питания и её кольца живут в одном
@@ -765,7 +765,13 @@ component DiscordCard inherits Card {
                 }
             }
         }
-        Rectangle { height: 10px; background: transparent; }
+        Rectangle { height: 8px; background: transparent; }
+        DiscordBranchToggle {
+            phoenix: root.v.discord-branch == "phoenix";
+            enabled: !root.v.settings-busy;
+            changed(v) => { Actions.act("discord-branch", v ? "phoenix" : "electron"); }
+        }
+        Rectangle { height: 8px; background: transparent; }
         VerticalLayout {
             spacing: 2px;
             horizontal-stretch: 1;

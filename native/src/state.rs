@@ -546,6 +546,11 @@ impl AppState {
 
         if !crate::discord_droute::discord_running() {
             let msg = crate::discord_droute::apply(resources, relay_port, data, branch)?;
+            if !crate::discord_droute::branch_available(branch) {
+                return Ok(format!(
+                    "{relay}; {msg}. Выбор ветки сохранён; после установки клиента переключите ветку или перезапустите ShelbyThrone."
+                ));
+            }
             return Ok(format!("{relay}; {msg}"));
         }
 
@@ -558,6 +563,14 @@ impl AppState {
         match crate::discord_droute::apply(resources, relay_port, data, branch) {
             Ok(msg) => {
                 if let Err(e) = crate::discord_droute::launch_branch(branch, &running_paths) {
+                    // Выбранный клиент может отсутствовать. В этом случае
+                    // apply уже снял прежнюю ветку; выбранный вариант
+                    // сохраняем и не откатываемся обратно. Запустить нечего.
+                    if !crate::discord_droute::branch_available(branch) {
+                        return Ok(format!(
+                            "{relay}; {msg}. ShelbyThrone закрыл прежний Discord и снял его droute. Выбор ветки сохранён; после установки клиента переключите ветку или перезапустите ShelbyThrone."
+                        ));
+                    }
                     // Интеграция уже новая, но запустить её не удалось. Возвращаем
                     // прежнюю ветку и снова открываем её, чтобы пользователь не
                     // остался без Discord.

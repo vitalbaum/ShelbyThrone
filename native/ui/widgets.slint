@@ -161,6 +161,42 @@ export component ToggleSwitch inherits Rectangle {
     }
 }
 
+// Двухпозиционный тумблер ветки Discord. Положение влево — обычный
+// Electron, вправо — Phoenix / Sunbird. Обе подписи всегда видны и
+// остаются доступными, даже если соответствующий клиент не установлен.
+export component DiscordBranchToggle inherits Rectangle {
+    in property <bool> phoenix: false;
+    in property <bool> enabled: true;
+    callback changed(bool);
+    horizontal-stretch: 1;
+    height: 30px;
+
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        spacing: 8px;
+        Text {
+            text: "Electron (обычный)";
+            font-family: "Inter";
+            font-size: 10.5px;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+        ToggleSwitch {
+            checked: root.phoenix;
+            enabled: root.enabled;
+            toggled(v) => { root.changed(v); }
+        }
+        Text {
+            text: "Phoenix / Sunbird";
+            font-family: "Inter";
+            font-size: 10.5px;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component StatusBadge inherits Rectangle {
     in property <string> label;
     in property <string> tone: "neutral";
