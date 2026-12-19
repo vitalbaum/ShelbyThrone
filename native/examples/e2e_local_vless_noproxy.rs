@@ -122,10 +122,9 @@ fn main() {
     s.clash_port = CLASH_PORT;
     s.system_proxy = false;
     s.tun_enabled = false;
-    s.scanner_enabled = false;
     s.launch_at_login = false;
     util::write_json(&data_dir.join("settings.json"), &s).expect("settings.json");
-    println!("settings.json: mixedPort={MIXED_PORT} clashPort={CLASH_PORT} systemProxy=false tunEnabled=false scannerEnabled=false launchAtLogin=false");
+    println!("settings.json: mixedPort={MIXED_PORT} clashPort={CLASH_PORT} systemProxy=false tunEnabled=false launchAtLogin=false");
 
     let server_cfg = project_root.join("qa").join("tools").join("local-vless-server.json");
     let sb = project_root.join("resources").join("cores").join("sing-box.exe");

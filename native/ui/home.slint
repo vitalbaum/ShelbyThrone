@@ -1,0 +1,854 @@
+import { Theme, Data, Actions, View } from "data.slint";
+import {
+    Card, SoftPanel, Icon, AppButton, ToggleSwitch, StatusBadge, Dot,
+    SegmentButton, KickerText, Tag,
+} from "widgets.slint";
+
+// Левая карточка подключения. Кнопка питания и её кольца живут в одном
+// фиксированном квадрате 204×204 и не обрезаются краями карточки.
+component ConnectCard inherits Rectangle {
+    property <View> v: Data.view;
+    background: @linear-gradient(155deg, Theme.hero-start 0%, Theme.hero-mid 44%, Theme.hero-end 100%);
+    border-radius: 26px;
+    clip: true;
+    border-width: 1px;
+    border-color: root.v.is-connected ? Theme.accent : Theme.line-2;
+    drop-shadow-blur: 34px;
+    drop-shadow-offset-y: 16px;
+    drop-shadow-color: #00000080;
+
+    // Мягкое полярное сияние сверху — без огромных окружностей и обрезков.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 250px;
+        background: @linear-gradient(180deg, Theme.accent-glow 0%, #00000000 100%);
+    }
+
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 22px;
+        padding-bottom: 20px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            cross-axis-alignment: center;
+            spacing: 8px;
+            StatusBadge {
+                label: root.v.secure-label;
+                tone: root.v.state-kind;
+                height: 28px;
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Tag {
+                label: root.v.tech-label;
+                tone: "neutral";
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 335px;
+            background: transparent;
+            VerticalLayout {
+                cross-axis-alignment: center;
+                alignment: center;
+                spacing: 10px;
+
+                Rectangle {
+                    width: 204px;
+                    height: 204px;
+                    border-radius: 102px;
+                    border-width: 1px;
+                    border-color: root.v.is-connected ? Theme.accent : Theme.line-2;
+                    background: @linear-gradient(150deg, Theme.hero-start 0%, Theme.hero-mid 62%, Theme.hero-end 100%);
+
+                    Rectangle {
+                        width: 176px;
+                        height: 176px;
+                        x: 13px;
+                        y: 13px;
+                        border-radius: 88px;
+                        border-width: 1px;
+                        border-color: Theme.accent-glow;
+                        background: transparent;
+                    }
+                    Rectangle {
+                        width: 140px;
+                        height: 140px;
+                        x: 31px;
+                        y: 31px;
+                        border-radius: 70px;
+                        background: root.v.is-connected
+                            ? @linear-gradient(145deg, Theme.power-start 0%, Theme.power-end 100%)
+                            : @linear-gradient(145deg, Theme.power-idle-start 0%, Theme.power-idle-end 100%);
+                        border-width: 1px;
+                        border-color: root.v.is-connected ? Theme.power-border : Theme.power-idle-border;
+                        drop-shadow-blur: 26px;
+                        drop-shadow-offset-y: 12px;
+                        drop-shadow-color: #00000080;
+
+                        Icon {
+                            width: 100%;
+                            height: 100%;
+                            icon-size: 47px;
+                            source: @image-url("icons/power.svg");
+                            tint: root.v.is-connected ? Theme.accent-ink : Theme.accent-2;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Actions.act("toggle", ""); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.v.hero-title;
+                    font-family: "Inter";
+                    font-size: 27px;
+                    font-weight: 600;
+                    letter-spacing: -0.6px;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.v.hero-sub;
+                    font-family: "Inter";
+                    font-size: 11.5px;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    max-width: 310px;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.line-2; }
+        Rectangle { height: 15px; background: transparent; }
+
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 11px;
+            if root.v.has-profile && root.v.has-server-flag: Rectangle {
+                width: 44px;
+                height: 33px;
+                border-radius: 7px;
+                clip: true;
+                border-width: 1px;
+                border-color: Theme.line-2;
+                background: Theme.paper;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.v.server-flag;
+                    image-fit: fill;
+                }
+            }
+            if !root.v.has-profile || !root.v.has-server-flag: Rectangle {
+                width: 44px;
+                height: 38px;
+                border-radius: 11px;
+                background: Theme.mint-soft;
+                border-width: 1px;
+                border-color: Theme.line-2;
+                Text {
+                    text: root.v.has-profile ? root.v.server-country : "+";
+                    font-family: root.v.has-profile ? "JetBrains Mono" : "Inter";
+                    font-size: root.v.has-profile ? 10px : 22px;
+                    font-weight: 600;
+                    color: Theme.accent-2;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "СЕРВЕР";
+                    font-family: "Inter";
+                    font-size: 8.5px;
+                    font-weight: 600;
+                    letter-spacing: 1.2px;
+                    color: Theme.faint;
+                }
+                Text {
+                    text: root.v.server-name;
+                    font-family: "Inter";
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.v.server-meta;
+                    font-family: "Inter";
+                    font-size: 10.5px;
+                    color: Theme.muted;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+            AppButton {
+                label: root.v.has-profile ? "Сменить" : "Добавить";
+                icon: @image-url("icons/chevronDown.svg");
+                kind: "secondary";
+                compact: true;
+                clicked => { Actions.act("dialog", "profiles"); }
+            }
+        }
+    }
+}
+
+export component QuickCell inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> unit;
+    background: transparent;
+    height: 56px;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.title;
+                font-family: "Inter";
+                font-size: 8.5px;
+                font-weight: 600;
+                letter-spacing: 1px;
+                color: Theme.faint;
+            }
+            Text {
+                text: root.value + root.unit;
+                font-family: "Inter";
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.ink;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+component QuickStats inherits Card {
+    property <View> v: Data.view;
+    background: Theme.surface;
+    border-radius: 20px;
+    height: 98px;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 8px;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        cross-axis-alignment: center;
+        spacing: 0px;
+        QuickCell { title: "ЗАДЕРЖКА"; value: root.v.latency; unit: root.v.latency == "—" ? "" : " мс"; }
+        Rectangle { width: 1px; height: 45px; background: Theme.line; }
+        QuickCell { title: "ПОЛУЧЕНО"; value: root.v.rx-text; unit: ""; horizontal-stretch: 1.15; }
+        Rectangle { width: 1px; height: 45px; background: Theme.line; }
+        QuickCell { title: "ОТПРАВЛЕНО"; value: root.v.tx-text; unit: ""; }
+    }
+}
+
+// Линия-коннектор выровнена по центру 54-пиксельных иконок остановок.
+component FlowLine inherits Rectangle {
+    in property <string> label;
+    property <bool> lit: Data.view.is-connected;
+    background: transparent;
+    horizontal-stretch: 1;
+    min-width: 38px;
+    height: 62px;
+
+    VerticalLayout {
+        y: 8px;
+        spacing: 3px;
+        Rectangle {
+            height: 17px;
+            background: transparent;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.label;
+                font-family: "Inter";
+                font-size: 8.5px;
+                font-weight: 600;
+                color: Theme.accent-2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            height: 2px;
+            background: root.lit
+                ? @linear-gradient(90deg, Theme.accent 0%, Theme.accent-2 100%)
+                : Theme.line-2;
+            border-radius: 1px;
+        }
+    }
+}
+
+component RouteStop inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> icon;
+    in property <image> flag;
+    in property <bool> has-flag: false;
+    in property <bool> highlighted: false;
+    property <brush> tint: Theme.ink-2;
+    background: transparent;
+    width: 132px;
+    height: 102px;
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 6px;
+        Rectangle {
+            width: 54px;
+            height: 54px;
+            border-radius: 16px;
+            background: root.highlighted ? Theme.option-highlight : Theme.surface-2;
+            border-width: 1px;
+            border-color: root.highlighted ? Theme.option-highlight-line : Theme.line-2;
+            if root.has-flag: Image {
+                width: 36px;
+                height: 27px;
+                x: 9px;
+                y: 13px;
+                source: root.flag;
+                image-fit: contain;
+            }
+            if !root.has-flag: Icon {
+                width: 100%;
+                height: 100%;
+                icon-size: 24px;
+                source: root.icon;
+                tint: root.highlighted ? Theme.accent-2 : root.tint;
+            }
+        }
+        Text {
+            text: root.title;
+            font-family: "Inter";
+            font-size: 11.5px;
+            font-weight: 600;
+            color: Theme.ink;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Text {
+            text: root.subtitle;
+            font-family: "Inter";
+            font-size: 9.5px;
+            color: Theme.muted;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+component RouteCard inherits Card {
+    property <View> v: Data.view;
+    background: Theme.surface;
+
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 20px;
+        padding-bottom: 17px;
+        spacing: 11px;
+
+        HorizontalLayout {
+            cross-axis-alignment: start;
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                KickerText { text: "МАРШРУТ"; }
+                Text {
+                    text: root.v.route-title;
+                    font-family: "Inter";
+                    font-size: 23px;
+                    font-weight: 600;
+                    letter-spacing: -0.5px;
+                    color: Theme.ink;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.v.route-desc;
+                    font-family: "Inter";
+                    font-size: 11px;
+                    color: Theme.muted;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                height: 42px;
+                border-radius: 13px;
+                background: Theme.paper;
+                border-width: 1px;
+                border-color: Theme.line;
+                HorizontalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    SegmentButton {
+                        label: "Весь трафик";
+                        icon: @image-url("icons/monitor.svg");
+                        active: root.v.mode == "full";
+                        clicked => { Actions.act("mode", "full"); }
+                    }
+                    SegmentButton {
+                        label: "Выборочно";
+                        icon: @image-url("icons/list.svg");
+                        active: root.v.mode == "selected";
+                        clicked => { Actions.act("mode", "selected"); }
+                    }
+                }
+            }
+        }
+
+        // Переключение транспорта доступно прямо с главного экрана.
+        // Действия те же, что и в «Настройках → Подключение»: TUN требует
+        // прав администратора, системный прокси работает без них.
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 8px;
+            KickerText { text: "ТРАНСПОРТ"; }
+            Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+            Rectangle {
+                height: 37px;
+                border-radius: 12px;
+                background: Theme.paper;
+                border-width: 1px;
+                border-color: Theme.line;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    SegmentButton {
+                        label: "Системный прокси";
+                        has-icon: false;
+                        active: root.v.transport == "system";
+                        clicked => { Actions.act("transport", "system"); }
+                    }
+                    SegmentButton {
+                        label: "TUN";
+                        has-icon: false;
+                        active: root.v.transport == "tun";
+                        clicked => { Actions.act("transport", "tun"); }
+                    }
+                }
+            }
+        }
+
+        SoftPanel {
+            vertical-stretch: 1;
+            min-height: 152px;
+            background: @linear-gradient(180deg, Theme.hero-deep 0%, Theme.bg 100%);
+            clip: true;
+            VerticalLayout {
+                alignment: center;
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                HorizontalLayout {
+                    cross-axis-alignment: start;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 0px;
+                    RouteStop {
+                        title: "Этот компьютер";
+                        subtitle: root.v.mode == "full" ? "все приложения" : "выбранные приложения";
+                        icon: @image-url("icons/monitor.svg");
+                        flag: root.v.server-flag;
+                        has-flag: false;
+                    }
+                    FlowLine { label: root.v.route-flow; }
+                    RouteStop {
+                        title: root.v.tun-label;
+                        subtitle: root.v.transport == "tun" ? "перехват на устройстве" : "системный прокси Windows";
+                        icon: @image-url("icons/shield.svg");
+                        flag: root.v.server-flag;
+                        has-flag: false;
+                        highlighted: true;
+                    }
+                    FlowLine { label: ""; }
+                    RouteStop {
+                        title: root.v.server-label;
+                        subtitle: root.v.server-note;
+                        icon: @image-url("icons/server.svg");
+                        flag: root.v.server-flag;
+                        has-flag: root.v.has-server-flag;
+                    }
+                    FlowLine { label: ""; }
+                    RouteStop {
+                        title: "Интернет";
+                        subtitle: root.v.internet-note;
+                        icon: @image-url("icons/globe.svg");
+                        flag: root.v.server-flag;
+                        has-flag: false;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 60px;
+            border-radius: 15px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: root.v.mode == "selected" ? Theme.line-2 : Theme.line;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 11px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 31px;
+                    height: 31px;
+                    border-radius: 9px;
+                    background: root.v.mode == "selected" ? Theme.mint-soft : Theme.surface-2;
+                    Icon {
+                        width: 100%;
+                        height: 100%;
+                        icon-size: 16px;
+                        source: @image-url("icons/list.svg");
+                        tint: root.v.mode == "selected" ? Theme.accent : Theme.faint;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "АКТИВНЫЕ СПИСКИ";
+                        font-family: "Inter";
+                        font-size: 8px;
+                        font-weight: 700;
+                        letter-spacing: 1.2px;
+                        color: Theme.faint;
+                    }
+                    Text {
+                        text: root.v.active-lists;
+                        font-family: "Inter";
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        color: root.v.mode == "selected" ? Theme.ink : Theme.muted;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    width: 94px;
+                    height: 34px;
+                    clicked => { Actions.act("navigate", "rules"); }
+                    HorizontalLayout {
+                        alignment: end;
+                        cross-axis-alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: "Изменить";
+                            font-family: "Inter";
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            color: Theme.accent-2;
+                        }
+                        Icon { icon-size: 12px; source: @image-url("icons/arrowRight.svg"); tint: Theme.accent-2; }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.v.route-note;
+            font-family: "Inter";
+            font-size: 9.5px;
+            color: Theme.faint;
+            horizontal-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+component SpeedCard inherits Card {
+    property <View> v: Data.view;
+    background: Theme.surface;
+    min-height: 262px;
+
+    VerticalLayout {
+        padding-left: 22px;
+        padding-right: 22px;
+        padding-top: 17px;
+        padding-bottom: 13px;
+        spacing: 0px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 7px;
+            Icon { icon-size: 15px; source: @image-url("icons/activity.svg"); tint: Theme.accent-2; }
+            Text {
+                text: "Скорость сейчас";
+                font-family: "Inter";
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.ink-2;
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Dot { dot-color: Theme.accent; }
+            Text { text: "получение"; font-family: "Inter"; font-size: 10px; color: Theme.muted; }
+            Rectangle { width: 8px; height: 1px; background: transparent; }
+            Dot { dot-color: Theme.blue; }
+            Text { text: "отдача"; font-family: "Inter"; font-size: 10px; color: Theme.muted; }
+        }
+
+        Rectangle { height: 5px; background: transparent; }
+        HorizontalLayout {
+            cross-axis-alignment: end;
+            spacing: 8px;
+            Text {
+                text: root.v.rate-text;
+                font-family: "Inter";
+                font-size: 38px;
+                font-weight: 600;
+                letter-spacing: -1.5px;
+                color: Theme.ink;
+            }
+            Text {
+                text: "Мбит/с";
+                font-family: "Inter";
+                font-size: 11px;
+                color: Theme.muted;
+                vertical-alignment: bottom;
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Rectangle {
+                height: 25px;
+                border-radius: 8px;
+                background: root.v.is-connected ? Theme.success-soft : Theme.surface-2;
+                border-width: 1px;
+                border-color: root.v.is-connected ? Theme.success : Theme.line;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 5px;
+                    cross-axis-alignment: center;
+                    Icon { icon-size: 12px; source: @image-url("icons/activity.svg"); tint: root.v.is-connected ? Theme.success : Theme.faint; }
+                    Text {
+                        text: root.v.is-connected ? "LIVE" : "ПАУЗА";
+                        font-family: "JetBrains Mono";
+                        font-size: 9px;
+                        font-weight: 600;
+                        color: root.v.is-connected ? Theme.success : Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 5px; background: transparent; }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 82px;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: @image-url("assets/speed-chart.svg");
+                image-fit: fill;
+                colorize: Theme.accent;
+                opacity: root.v.is-connected ? 1 : 0.45;
+            }
+            // Отдача рисуется поверх и красится отдельным цветом темы,
+            // чтобы обе линии совпадали с легендой «получение / отдача».
+            Image {
+                width: 100%;
+                height: 100%;
+                source: @image-url("assets/speed-chart-upload.svg");
+                image-fit: fill;
+                colorize: Theme.blue;
+                opacity: root.v.is-connected ? 1 : 0.45;
+            }
+        }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 0px;
+            Text { text: "−60 с"; font-family: "Inter"; font-size: 9px; color: Theme.faint; }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text { text: "−40 с"; font-family: "Inter"; font-size: 9px; color: Theme.faint; }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text { text: "−20 с"; font-family: "Inter"; font-size: 9px; color: Theme.faint; }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text { text: "сейчас"; font-family: "Inter"; font-size: 9px; color: Theme.faint; }
+        }
+    }
+}
+
+component DiscordCard inherits Card {
+    property <View> v: Data.view;
+    background: @linear-gradient(155deg, Theme.hero-start 0%, Theme.hero-mid 55%, Theme.hero-end 100%);
+    min-width: 294px;
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 17px;
+        padding-bottom: 15px;
+        spacing: 0px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 9px;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 12px;
+                background: Theme.pine;
+                border-width: 1px;
+                border-color: Theme.line-2;
+                Icon {
+                    width: 100%;
+                    height: 100%;
+                    icon-size: 19px;
+                    source: @image-url("icons/gamepad.svg");
+                    tint: Theme.accent;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text { text: "Discord"; font-family: "Inter"; font-size: 15px; font-weight: 600; color: Theme.ink; }
+                Text {
+                    text: "Голос, видео и демонстрация экрана";
+                    font-family: "Inter";
+                    font-size: 9px;
+                    color: Theme.muted;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+            ToggleSwitch {
+                checked: root.v.discord-enabled;
+                toggled(v) => { Actions.act("discord", v ? "true" : "false"); }
+            }
+        }
+
+        Rectangle { height: 12px; background: transparent; }
+        Rectangle {
+            border-radius: 12px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 11px; padding-right: 11px; padding-top: 9px; padding-bottom: 9px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 6px; height: 6px; border-radius: 3px;
+                    background: root.v.discord-enabled ? Theme.success : Theme.faint;
+                }
+                Text {
+                    text: root.v.discord-clients;
+                    font-family: "Inter"; font-size: 10px; color: Theme.ink-2;
+                    wrap: word-wrap; horizontal-stretch: 1;
+                }
+            }
+        }
+        Rectangle { height: 10px; background: transparent; }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.v.discord-status-title;
+                font-family: "Inter";
+                font-size: 11px;
+                font-weight: 600;
+                color: Theme.ink-2;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.v.discord-status-detail;
+                font-family: "Inter";
+                font-size: 9.5px;
+                color: Theme.muted;
+                wrap: word-wrap;
+                line-height-factor: 1.18;
+            }
+        }
+        Rectangle { vertical-stretch: 1; min-height: 6px; background: transparent; }
+        HorizontalLayout {
+            alignment: end;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Actions.act("go-settings", "discord"); }
+                HorizontalLayout {
+                    cross-axis-alignment: center;
+                    spacing: 4px;
+                    Text { text: "Настроить"; font-family: "Inter"; font-size: 10.5px; font-weight: 600; color: Theme.accent-2; }
+                    Icon { icon-size: 13px; source: @image-url("icons/arrowRight.svg"); tint: Theme.accent-2; }
+                }
+            }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    property <View> v: Data.view;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 28px;
+        padding-right: 28px;
+        padding-top: 4px;
+        padding-bottom: 22px;
+        spacing: 20px;
+
+        VerticalLayout {
+            width: 31%;
+            min-width: 330px;
+            max-width: 410px;
+            spacing: 14px;
+            ConnectCard {
+                vertical-stretch: 1;
+                min-height: 440px;
+            }
+            QuickStats { height: 98px; }
+            Text {
+                text: "За текущий сеанс · получено — от сервера к вам, отправлено — от вас к серверу";
+                font-family: "Inter";
+                font-size: 9.5px;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                line-height-factor: 1.15;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 16px;
+            RouteCard {
+                height: 43%;
+                min-height: 410px;
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 16px;
+                min-height: 262px;
+                SpeedCard { horizontal-stretch: 1.4; }
+                DiscordCard { width: 34%; min-width: 292px; max-width: 366px; }
+            }
+        }
+    }
+}

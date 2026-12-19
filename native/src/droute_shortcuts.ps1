@@ -1,0 +1,151 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('replace', 'restore')]
+    [string]$Mode,
+    [Parameter(Mandatory = $true)]
+    [string]$Backup,
+    [string]$Launcher = '',
+    [string]$SunbirdDir = ''
+)
+
+# Droute itself only replaces shortcuts that point inside the Discord install
+# root. Sunbird launches Discord through %LOCALAPPDATA%\Sunbird\sunbird.exe, so
+# those shortcuts are outside Droute's reach. Keep a JSON backup and point them
+# to drun.exe while ShelbyThrone's droute integration is enabled.
+
+$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+$records = New-Object System.Collections.ArrayList
+
+if (Test-Path -LiteralPath $Backup -PathType Leaf) {
+    $raw = Get-Content -LiteralPath $Backup -Raw -Encoding UTF8
+    if ($raw -and $raw.Trim().Length -gt 0) {
+        $loaded = $raw | ConvertFrom-Json
+        foreach ($item in @($loaded)) {
+            if ($null -ne $item -and $item.Path) {
+                [void]$records.Add([pscustomobject]@{
+                    Path = [string]$item.Path
+                    TargetPath = [string]$item.TargetPath
+                    Arguments = [string]$item.Arguments
+                    WorkingDirectory = [string]$item.WorkingDirectory
+                    Description = [string]$item.Description
+                    IconLocation = [string]$item.IconLocation
+                    WindowStyle = [int]$item.WindowStyle
+                    Hotkey = [string]$item.Hotkey
+                })
+            }
+        }
+    }
+}
+
+if ($Mode -eq 'restore') {
+    $restored = 0
+    foreach ($rec in @($records)) {
+        if (Test-Path -LiteralPath $rec.Path -PathType Leaf) {
+            try {
+                $shortcut = $shell.CreateShortcut($rec.Path)
+                $shortcut.TargetPath = $rec.TargetPath
+                $shortcut.Arguments = $rec.Arguments
+                $shortcut.WorkingDirectory = $rec.WorkingDirectory
+                $shortcut.Description = $rec.Description
+                $shortcut.IconLocation = $rec.IconLocation
+                if ($rec.WindowStyle -gt 0) { $shortcut.WindowStyle = $rec.WindowStyle }
+                if ($rec.Hotkey) { $shortcut.Hotkey = $rec.Hotkey }
+                $shortcut.Save()
+                $restored++
+            } catch {
+                Write-Warning ("Could not restore shortcut {0}: {1}" -f $rec.Path, $_.Exception.Message)
+            }
+        }
+    }
+    Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue
+    Write-Output ("restored={0}" -f $restored)
+    exit 0
+}
+
+if (-not $Launcher -or -not (Test-Path -LiteralPath $Launcher -PathType Leaf)) {
+    throw "drun.exe was not found. Install droute before redirecting shortcuts."
+}
+
+$searchRoots = @(
+    [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory),
+    [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
+    [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+
+$files = New-Object System.Collections.Generic.List[string]
+foreach ($root in $searchRoots) {
+    Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue |
+        ForEach-Object { $files.Add($_.FullName) }
+}
+
+$byPath = @{}
+for ($i = 0; $i -lt $records.Count; $i++) {
+    $byPath[[string]$records[$i].Path] = $i
+}
+
+$launcherFull = [IO.Path]::GetFullPath($Launcher)
+$sunbirdRoot = ''
+if ($SunbirdDir) {
+    $sunbirdRoot = [IO.Path]::GetFullPath($SunbirdDir).TrimEnd('\') + '\'
+}
+
+$redirected = 0
+foreach ($file in $files) {
+    $shortcut = $null
+    try {
+        $shortcut = $shell.CreateShortcut($file)
+        $target = [string]$shortcut.TargetPath
+        if ([string]::IsNullOrWhiteSpace($target)) { continue }
+        if ([string]::Equals($target, $launcherFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        # Служебные ярлыки вроде Sunbird «access gate only» передают свои
+        # аргументы; не превращаем их в обычный запуск через drun.
+        if (-not [string]::IsNullOrWhiteSpace([string]$shortcut.Arguments)) { continue }
+
+        $targetFull = [IO.Path]::GetFullPath($target)
+        $isSunbird = $targetFull.EndsWith('\sunbird\sunbird.exe', [StringComparison]::OrdinalIgnoreCase)
+        if (-not $isSunbird -and $sunbirdRoot) {
+            $isSunbird = $targetFull.StartsWith($sunbirdRoot, [StringComparison]::OrdinalIgnoreCase)
+        }
+        if (-not $isSunbird) { continue }
+
+        $key = $file
+        if (-not $byPath.ContainsKey($key)) {
+            [void]$records.Add([pscustomobject]@{
+                Path = $file
+                TargetPath = $target
+                Arguments = [string]$shortcut.Arguments
+                WorkingDirectory = [string]$shortcut.WorkingDirectory
+                Description = [string]$shortcut.Description
+                IconLocation = [string]$shortcut.IconLocation
+                WindowStyle = [int]$shortcut.WindowStyle
+                Hotkey = [string]$shortcut.Hotkey
+            })
+            $byPath[$key] = $records.Count - 1
+        }
+
+        $icon = [string]$shortcut.IconLocation
+        if ([string]::IsNullOrWhiteSpace($icon) -or $icon.Trim() -eq ',0') {
+            $shortcut.IconLocation = $target + ',0'
+        }
+        $shortcut.TargetPath = $launcherFull
+        $shortcut.Arguments = ''
+        $shortcut.WorkingDirectory = [IO.Path]::GetDirectoryName($launcherFull)
+        $shortcut.Save()
+        $redirected++
+    } catch {
+        Write-Warning ("Could not inspect shortcut {0}: {1}" -f $file, $_.Exception.Message)
+    }
+}
+
+if ($records.Count -gt 0) {
+    $parent = [IO.Path]::GetDirectoryName($Backup)
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $json = ConvertTo-Json -InputObject $records.ToArray() -Depth 4
+    Set-Content -LiteralPath $Backup -Value $json -Encoding UTF8
+}
+
+Write-Output ("redirected={0}" -f $redirected)
+exit 0

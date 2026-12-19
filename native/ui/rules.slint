@@ -1,0 +1,358 @@
+import { Theme, Data, Actions, View, RuleSetRow, DomainRow, AppRow } from "data.slint";
+import { ScrollView } from "std-widgets.slint";
+import {
+    Card, SoftPanel, Icon, AppButton, ToggleSwitch, StatusBadge, Tag,
+    SettingsTab, KickerText, InputField, HintText, IconButton,
+} from "widgets.slint";
+
+component RuleSetRowView inherits Rectangle {
+    in property <RuleSetRow> rule-data;
+    height: 70px;
+    border-radius: 15px;
+    background: Theme.paper;
+    border-width: 1px;
+    border-color: root.rule-data.enabled ? Theme.line-2 : Theme.line;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        ToggleSwitch {
+            checked: root.rule-data.enabled;
+            toggled(v) => { Actions.act("rule-set", root.rule-data.id + "|" + (v ? "1" : "0")); }
+        }
+        Rectangle {
+            width: 38px; height: 38px; border-radius: 12px;
+            background: root.rule-data.enabled ? Theme.mint-soft : Theme.surface-2;
+            Icon { width: 100%; height: 100%; icon-size: 18px; source: @image-url("icons/list.svg"); tint: root.rule-data.enabled ? Theme.accent : Theme.faint; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.rule-data.name;
+                font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink;
+                wrap: no-wrap; overflow: elide;
+            }
+            Text {
+                text: root.rule-data.desc;
+                font-family: "Inter"; font-size: 10px; color: Theme.muted;
+                wrap: no-wrap; overflow: elide;
+            }
+        }
+        Tag { label: root.rule-data.category; tone: root.rule-data.enabled ? "ok" : "neutral"; }
+        Text {
+            text: root.rule-data.entries;
+            font-family: "JetBrains Mono"; font-size: 9.5px; color: Theme.faint;
+            horizontal-alignment: right;
+            width: 108px;
+            wrap: no-wrap; overflow: elide;
+        }
+        if root.rule-data.removable: IconButton {
+            icon: @image-url("icons/trash.svg");
+            tint: "muted";
+            clicked => { Actions.act("remove-ruleset", root.rule-data.id); }
+        }
+    }
+}
+
+component ListsTab inherits Rectangle {
+    property <View> v: Data.view;
+    background: transparent;
+    VerticalLayout {
+        spacing: 12px;
+        Card {
+            VerticalLayout {
+                padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    cross-axis-alignment: center;
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 3px; horizontal-stretch: 1;
+                        Text { text: "Готовые списки"; font-family: "Inter"; font-size: 20px; font-weight: 600; color: Theme.ink; }
+                        Text { text: "Списки от ShelbyThrone и подборки сообщества. Включайте нужные — остальное пойдёт напрямую."; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                    }
+                    AppButton {
+                        label: Data.view.lists-busy ? "Обновляем…" : "Обновить публичные списки";
+                        icon: @image-url("icons/refresh.svg");
+                        kind: "outline";
+                        compact: true;
+                        enabled: !Data.view.lists-busy && root.v.public-list-count > 0;
+                        clicked => { Actions.act("refresh-lists", ""); }
+                    }
+                    AppButton {
+                        label: "Свой список";
+                        icon: @image-url("icons/plus.svg");
+                        kind: "primary";
+                        compact: true;
+                        clicked => { Actions.act("dialog", "create-list"); }
+                    }
+                }
+            }
+        }
+        if Data.view.rules-count == 0: Card {
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px;
+                spacing: 8px;
+                Text {
+                    text: "Списки ещё не загружены. Нажмите «Обновить публичные списки» или создайте свой.";
+                    font-family: "Inter"; font-size: 12px; color: Theme.muted;
+                    horizontal-alignment: center;
+                    padding-top: 28px; padding-bottom: 28px;
+                }
+            }
+        }
+        // --- Собственные наборы ShelbyThrone: Steam Workshop и Cloudflare.
+        if root.v.shelby-list-count > 0: Card {
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 14px; padding-bottom: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px;
+                    spacing: 10px; cross-axis-alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 11px;
+                        background: Theme.mint-soft; border-width: 1px; border-color: Theme.line;
+                        Icon { width: 100%; height: 100%; icon-size: 18px; source: @image-url("icons/shield.svg"); tint: Theme.accent; }
+                    }
+                    VerticalLayout {
+                        spacing: 2px; horizontal-stretch: 1;
+                        Text { text: "Списки от ShelbyThrone"; font-family: "Inter"; font-size: 15px; font-weight: 600; color: Theme.ink; }
+                        Text { text: "Готовые наборы ShelbyThrone: Steam Workshop и Cloudflare базовый."; font-family: "Inter"; font-size: 10.5px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                    }
+                    Tag { label: "SHELBYTHRONE"; tone: "ok"; }
+                }
+                for r in Data.shelby-rule-sets : RuleSetRowView { rule-data: r; }
+            }
+        }
+        // --- Публичные подборки сообщества.
+        if root.v.public-list-count > 0: Card {
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 14px; padding-bottom: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px;
+                    spacing: 10px; cross-axis-alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 11px;
+                        background: Theme.blue-soft; border-width: 1px; border-color: Theme.line;
+                        Icon { width: 100%; height: 100%; icon-size: 18px; source: @image-url("icons/globe.svg"); tint: Theme.blue; }
+                    }
+                    VerticalLayout {
+                        spacing: 2px; horizontal-stretch: 1;
+                        Text { text: "Публичные списки"; font-family: "Inter"; font-size: 15px; font-weight: 600; color: Theme.ink; }
+                        Text { text: "Подборки сообщества forkop-lists и allow-domains. Обновляются кнопкой сверху."; font-family: "Inter"; font-size: 10.5px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                    }
+                    Tag { label: "СООБЩЕСТВО"; tone: "neutral"; }
+                }
+                for r in Data.public-rule-sets : RuleSetRowView { rule-data: r; }
+            }
+        }
+        // --- Свои и импортированные списки, если они есть.
+        if root.v.own-list-count > 0: Card {
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 14px; padding-bottom: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px;
+                    spacing: 10px; cross-axis-alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 11px;
+                        background: Theme.orange-soft; border-width: 1px; border-color: Theme.line;
+                        Icon { width: 100%; height: 100%; icon-size: 18px; source: @image-url("icons/user.svg"); tint: Theme.orange; }
+                    }
+                    VerticalLayout {
+                        spacing: 2px; horizontal-stretch: 1;
+                        Text { text: "Свои и импортированные"; font-family: "Inter"; font-size: 15px; font-weight: 600; color: Theme.ink; }
+                        Text { text: "Ваши локальные списки и файлы, импортированные в ShelbyThrone."; font-family: "Inter"; font-size: 10.5px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                    }
+                }
+                for r in Data.own-rule-sets : RuleSetRowView { rule-data: r; }
+            }
+        }
+        HintText {
+            text: "Включённые списки применяются при следующем подключении. Изменения сохраняются автоматически.";
+        }
+    }
+}
+
+component DomainsTab inherits Rectangle {
+    property <View> v: Data.view;
+    property <string> domainText: "";
+    background: transparent;
+    VerticalLayout {
+        spacing: 12px;
+        Card {
+            VerticalLayout {
+                padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 16px;
+                spacing: 9px;
+                KickerText { text: "СВОИ ПРАВИЛА"; }
+                Text { text: "Домены, IP и подсети"; font-family: "Inter"; font-size: 20px; font-weight: 600; color: Theme.ink; }
+                Text { text: "Трафик к этим адресам пойдёт через VPN в режиме «Только выбранное». Поддерживаются домены, ключевые слова, IP и CIDR."; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    InputField {
+                        text <=> root.domainText;
+                        placeholder: "example.com, keyword, 203.0.113.7 или 203.0.113.0/24";
+                        accepted(v) => { if v != "" { Actions.act("add-domain", v); root.domainText = ""; } }
+                        horizontal-stretch: 1;
+                    }
+                    AppButton {
+                        label: "Тип · " + root.v.domain-kind;
+                        icon: @image-url("icons/layers.svg");
+                        kind: "outline";
+                        compact: true;
+                        clicked => { Actions.act("domain-kind", ""); }
+                    }
+                    AppButton {
+                        label: "Добавить";
+                        icon: @image-url("icons/plus.svg");
+                        kind: "primary";
+                        compact: true;
+                        enabled: root.domainText != "";
+                        clicked => { Actions.act("add-domain", root.domainText); root.domainText = ""; }
+                    }
+                }
+                if root.v.domain-error != "": Text {
+                    text: root.v.domain-error; font-family: "Inter"; font-size: 10.5px; color: Theme.danger; wrap: word-wrap;
+                }
+            }
+        }
+        Card {
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px;
+                spacing: 7px;
+                if Data.view.domain-count == 0: Text {
+                    text: "Пока нет личных доменов. Добавьте первый — он сразу появится в списке правил.";
+                    font-family: "Inter"; font-size: 12px; color: Theme.muted; horizontal-alignment: center;
+                    padding-top: 25px; padding-bottom: 25px;
+                }
+                for d in Data.domain-rules : Rectangle {
+                    height: 56px; border-radius: 14px; background: Theme.paper; border-width: 1px; border-color: Theme.line;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 8px; spacing: 11px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 34px; height: 34px; border-radius: 11px;
+                            background: Theme.surface-2;
+                            Icon { width: 100%; height: 100%; icon-size: 17px; source: @image-url("icons/globe.svg"); tint: Theme.accent-2; }
+                        }
+                        VerticalLayout {
+                            alignment: center; spacing: 2px; horizontal-stretch: 1;
+                            Text { text: d.value; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 500; color: Theme.ink; wrap: no-wrap; overflow: elide; }
+                            Text { text: d.kind-label; font-family: "Inter"; font-size: 10px; color: Theme.muted; }
+                        }
+                        IconButton { icon: @image-url("icons/trash.svg"); clicked => { Actions.act("remove-domain", d.id); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AppsTab inherits Rectangle {
+    property <View> v: Data.view;
+    background: transparent;
+    VerticalLayout {
+        spacing: 12px;
+        Card {
+            VerticalLayout {
+                padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 16px;
+                spacing: 9px;
+                KickerText { text: "ПРИЛОЖЕНИЯ"; }
+                Text { text: "Какие программы пускать через VPN"; font-family: "Inter"; font-size: 20px; font-weight: 600; color: Theme.ink; }
+                Text { text: "Отметьте программы, которые уже запущены на компьютере: ShelbyThrone сам покажет их список — вводить имена вручную не нужно. Соединения выбранных приложений пойдут через VPN."; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    AppButton { label: "Диспетчер задач"; icon: @image-url("icons/monitor.svg"); kind: "primary"; clicked => { Actions.act("open-task-manager", ""); } }
+                    AppButton { label: "Выбрать .exe"; icon: @image-url("icons/folder.svg"); kind: "outline"; compact: true; clicked => { Actions.act("choose-app", ""); } }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Text { text: "В VPN-маршрут добавлено: " + root.v.app-count; font-family: "Inter"; font-size: 10.5px; color: Theme.muted; vertical-alignment: center; }
+                }
+                if root.v.app-error != "": Text { text: root.v.app-error; font-family: "Inter"; font-size: 10.5px; color: Theme.danger; wrap: word-wrap; }
+            }
+        }
+        Card {
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px;
+                spacing: 7px;
+                if Data.view.app-count == 0: Text {
+                    text: "Приложений пока нет. Откройте «Диспетчер задач» и отметьте запущенные программы или выберите .exe — они появятся здесь.";
+                    font-family: "Inter"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; padding-top: 25px; padding-bottom: 25px;
+                }
+                for a in Data.app-rules : Rectangle {
+                    height: 56px; border-radius: 14px; background: Theme.paper; border-width: 1px; border-color: Theme.line;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 8px; spacing: 11px; cross-axis-alignment: center;
+                        Rectangle { width: 34px; height: 34px; border-radius: 11px; background: Theme.surface-2; Icon { width: 100%; height: 100%; icon-size: 17px; source: @image-url("icons/layers.svg"); tint: Theme.accent-2; } }
+                        VerticalLayout {
+                            alignment: center; spacing: 2px; horizontal-stretch: 1;
+                            Text { text: a.process-name; font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink; }
+                            Text { text: a.path != "" ? a.path : "Правило по имени процесса"; font-family: "JetBrains Mono"; font-size: 9.5px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                        }
+                        IconButton { icon: @image-url("icons/trash.svg"); clicked => { Actions.act("remove-app", a.id); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RulesPage inherits Rectangle {
+    property <View> v: Data.view;
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        padding-top: 12px;
+        padding-bottom: 22px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            cross-axis-alignment: end;
+            alignment: space-between;
+            spacing: 14px;
+            VerticalLayout {
+                spacing: 5px;
+                horizontal-stretch: 1;
+                Text { text: "Правила"; font-family: "Inter"; font-size: 30px; font-weight: 600; letter-spacing: -0.8px; color: Theme.ink; }
+                Text { text: "Что идёт через VPN, а что — напрямую"; font-family: "Inter"; font-size: 12px; color: Theme.muted; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                cross-axis-alignment: center;
+                spacing: 8px;
+                StatusBadge { label: root.v.rules-count + " списков"; tone: "neutral"; height: 28px; }
+                StatusBadge { label: root.v.domain-count + " доменов"; tone: "neutral"; height: 28px; }
+                StatusBadge { label: root.v.app-count + " приложений"; tone: "neutral"; height: 28px; }
+            }
+        }
+        Rectangle { height: 14px; background: transparent; }
+        HorizontalLayout {
+            spacing: 2px;
+            SettingsTab { label: "Готовые списки"; icon: @image-url("icons/list.svg"); active: root.v.rules-tab == "lists"; clicked => { Actions.act("rules-tab", "lists"); } }
+            SettingsTab { label: "Домены и IP"; icon: @image-url("icons/globe.svg"); active: root.v.rules-tab == "domains"; clicked => { Actions.act("rules-tab", "domains"); } }
+            SettingsTab { label: "Приложения"; icon: @image-url("icons/layers.svg"); active: root.v.rules-tab == "apps"; clicked => { Actions.act("rules-tab", "apps"); } }
+            Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle { height: 14px; background: transparent; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+                if root.v.rules-tab == "lists": ListsTab { }
+                if root.v.rules-tab == "domains": DomainsTab { }
+                if root.v.rules-tab == "apps": AppsTab { }
+                Rectangle { height: 10px; background: transparent; }
+            }
+        }
+    }
+}

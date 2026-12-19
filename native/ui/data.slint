@@ -1,0 +1,304 @@
+// Единый словарь данных и действий между Slint-интерфейсом и Rust-контроллером.
+// Шесть цветовых схем переключаются свойством name (его выставляет контроллер).
+
+export global Theme {
+    in-out property <string> name: "polar";
+    out property <brush> bg: name == "black" ? #000000 : name == "ember" ? #120b08 : name == "forest" ? #05100c : name == "violet" ? #0c0816 : name == "paper" ? #e9edf1 : #070a12;
+    out property <brush> bg-soft: name == "black" ? #050505 : name == "ember" ? #1a100b : name == "forest" ? #081812 : name == "violet" ? #120c22 : name == "paper" ? #f0f3f6 : #0a0f1b;
+    out property <brush> surface: name == "black" ? #0b0b0b : name == "ember" ? #20130d : name == "forest" ? #0d2018 : name == "violet" ? #19122b : name == "paper" ? #ffffff : #101725;
+    out property <brush> surface-2: name == "black" ? #131313 : name == "ember" ? #2a1a12 : name == "forest" ? #132b20 : name == "violet" ? #211836 : name == "paper" ? #f4f6f9 : #151e30;
+    out property <brush> surface-3: name == "black" ? #1e1e1e : name == "ember" ? #382319 : name == "forest" ? #1a392b : name == "violet" ? #2f224a : name == "paper" ? #e6ecf2 : #1c2840;
+    out property <brush> paper: name == "black" ? #070707 : name == "ember" ? #160d09 : name == "forest" ? #07140f : name == "violet" ? #100b1d : name == "paper" ? #f7f9fb : #0a101d;
+    out property <brush> line: name == "black" ? #232323 : name == "ember" ? #42291c : name == "forest" ? #1f4032 : name == "violet" ? #342752 : name == "paper" ? #d8e0e8 : #1d2a42;
+    out property <brush> line-2: name == "black" ? #3a3a3a : name == "ember" ? #6a3f28 : name == "forest" ? #2f6049 : name == "violet" ? #514077 : name == "paper" ? #b9c7d4 : #2d4166;
+    out property <brush> ink: name == "black" ? #f7f7f7 : name == "ember" ? #fff3e8 : name == "forest" ? #effcf4 : name == "violet" ? #f8f0ff : name == "paper" ? #19232e : #f4f7ff;
+    out property <brush> ink-2: name == "black" ? #d9d9d9 : name == "ember" ? #e9d1ba : name == "forest" ? #c7e9d9 : name == "violet" ? #dfd0f4 : name == "paper" ? #334252 : #cbd6ec;
+    out property <brush> muted: name == "black" ? #a3a3a3 : name == "ember" ? #bda088 : name == "forest" ? #8ab5a1 : name == "violet" ? #ae9dc8 : name == "paper" ? #586a7d : #8d9dbb;
+    out property <brush> faint: name == "black" ? #747474 : name == "ember" ? #8c6d56 : name == "forest" ? #608b78 : name == "violet" ? #83709e : name == "paper" ? #7b8b9b : #617292;
+    out property <brush> accent: name == "black" ? #f0f0f0 : name == "ember" ? #ff985a : name == "forest" ? #68e0a0 : name == "violet" ? #c89eff : name == "paper" ? #2563c9 : #8eabff;
+    out property <brush> accent-2: name == "black" ? #cfcfcf : name == "ember" ? #ffbd88 : name == "forest" ? #a6f2c9 : name == "violet" ? #e2c7ff : name == "paper" ? #164ea8 : #b3c7ff;
+    out property <brush> accent-hover: name == "black" ? #ffffff : name == "ember" ? #ffad77 : name == "forest" ? #85e9b3 : name == "violet" ? #d4adff : name == "paper" ? #2f6fdd : #a4bbff;
+    out property <brush> accent-border: name == "black" ? #ffffff : name == "ember" ? #ffe0c0 : name == "forest" ? #d4ffe5 : name == "violet" ? #f0dcff : name == "paper" ? #0c3d8f : #d5e0ff;
+    out property <brush> accent-ink: name == "black" ? #0a0a0a : name == "ember" ? #2a1205 : name == "forest" ? #052516 : name == "violet" ? #1e0b33 : name == "paper" ? #ffffff : #091228;
+    out property <brush> pine: name == "black" ? #1b1b1b : name == "ember" ? #4b2a18 : name == "forest" ? #164b36 : name == "violet" ? #3c2868 : name == "paper" ? #dbe8ff : #1b2c4d;
+    out property <brush> pine-2: name == "black" ? #121212 : name == "ember" ? #321b10 : name == "forest" ? #0e3023 : name == "violet" ? #28194b : name == "paper" ? #ecf3ff : #111c33;
+    out property <brush> blue: name == "black" ? #a6c8ff : name == "ember" ? #ffcd8a : name == "forest" ? #6bd9ef : name == "violet" ? #7ebefc : name == "paper" ? #156da1 : #7fc9ff;
+    out property <brush> orange: name == "black" ? #ffd18a : name == "ember" ? #ffc07a : name == "forest" ? #ffc977 : name == "violet" ? #ffc27a : name == "paper" ? #9b5514 : #ffbd78;
+    out property <brush> danger: name == "black" ? #ff8189 : name == "ember" ? #ff7f78 : name == "forest" ? #ff7d8b : name == "violet" ? #ff7ea9 : name == "paper" ? #bb2e45 : #ff7b8d;
+    out property <brush> danger-line: name == "black" ? #7a3940 : name == "ember" ? #7d3b34 : name == "forest" ? #6a3444 : name == "violet" ? #753b59 : name == "paper" ? #e2b0b7 : #6d3446;
+    out property <brush> danger-hover: name == "black" ? #401c20 : name == "ember" ? #4a201e : name == "forest" ? #3c1d28 : name == "violet" ? #441f34 : name == "paper" ? #ffe1e4 : #421e2b;
+    out property <brush> success: name == "black" ? #7de3b0 : name == "ember" ? #8ce3b5 : name == "forest" ? #6ce3b0 : name == "violet" ? #75e2c5 : name == "paper" ? #0e7558 : #5edcba;
+    out property <brush> overlay: name == "black" ? #000000e6 : name == "ember" ? #160a06e0 : name == "forest" ? #03100bdc : name == "violet" ? #090612dd : name == "paper" ? #142033a0 : #080d1ad9;
+    out property <brush> mint-soft: name == "black" ? #1b1b1b : name == "ember" ? #43271a : name == "forest" ? #123829 : name == "violet" ? #2c2052 : name == "paper" ? #e5eefc : #172647;
+    out property <brush> success-soft: name == "black" ? #122a22 : name == "ember" ? #183426 : name == "forest" ? #12352a : name == "violet" ? #173437 : name == "paper" ? #e1f4ec : #122d2e;
+    out property <brush> blue-soft: name == "black" ? #141d2b : name == "ember" ? #3e2a18 : name == "forest" ? #10343a : name == "violet" ? #172c47 : name == "paper" ? #e3f2fb : #13243f;
+    out property <brush> orange-soft: name == "black" ? #33271a : name == "ember" ? #422a16 : name == "forest" ? #3a2d18 : name == "violet" ? #3b2c1a : name == "paper" ? #fbeedb : #33271c;
+    out property <brush> danger-soft: name == "black" ? #351b1f : name == "ember" ? #3d1d19 : name == "forest" ? #371c27 : name == "violet" ? #3b1d31 : name == "paper" ? #fbe7ea : #341b27;
+    out property <brush> hero-start: name == "black" ? #000000 : name == "ember" ? #4a2717 : name == "forest" ? #194634 : name == "violet" ? #3b286d : name == "paper" ? #d8e8fa : #1a2c53;
+    out property <brush> hero-mid: name == "black" ? #000000 : name == "ember" ? #21140e : name == "forest" ? #0f2a20 : name == "violet" ? #21163b : name == "paper" ? #eef4fa : #111b33;
+    out property <brush> hero-end: name == "black" ? #000000 : name == "ember" ? #120b08 : name == "forest" ? #06140f : name == "violet" ? #110b20 : name == "paper" ? #e7edf3 : #0b1120;
+    out property <brush> hero-deep: name == "black" ? #000000 : name == "ember" ? #0c0604 : name == "forest" ? #04100b : name == "violet" ? #0b0715 : name == "paper" ? #f5f8fb : #080e19;
+    out property <brush> accent-glow: name == "black" ? #ffffff16 : name == "ember" ? #ff985a26 : name == "forest" ? #68e0a026 : name == "violet" ? #c89eff26 : name == "paper" ? #89b8ff45 : #6da6ff24;
+    out property <brush> option-highlight: name == "black" ? #252525 : name == "ember" ? #522e1c : name == "forest" ? #174d39 : name == "violet" ? #3a2963 : name == "paper" ? #d9e6fb : #1f3562;
+    out property <brush> option-highlight-line: name == "black" ? #7a7a7a : name == "ember" ? #bd7547 : name == "forest" ? #3c9b72 : name == "violet" ? #8d6bc4 : name == "paper" ? #7da2df : #6a85d8;
+    out property <brush> warning-line: name == "black" ? #62533b : name == "ember" ? #7d5433 : name == "forest" ? #5f5134 : name == "violet" ? #5e4a63 : name == "paper" ? #d6b68e : #5d4a35;
+    out property <brush> power-start: name == "black" ? #fafafa : name == "ember" ? #fff0dd : name == "forest" ? #d9ffe5 : name == "violet" ? #f6e9ff : name == "paper" ? #ffffff : #dbe5ff;
+    out property <brush> power-end: name == "black" ? #bdbdbd : name == "ember" ? #ffad72 : name == "forest" ? #7ee3a8 : name == "violet" ? #c59aff : name == "paper" ? #c7daf5 : #99b4ff;
+    out property <brush> power-idle-start: name == "black" ? #242424 : name == "ember" ? #3a2419 : name == "forest" ? #1a4233 : name == "violet" ? #35254f : name == "paper" ? #e8eef5 : #213657;
+    out property <brush> power-idle-end: name == "black" ? #111111 : name == "ember" ? #26160f : name == "forest" ? #102a20 : name == "violet" ? #231731 : name == "paper" ? #dbe3eb : #16233e;
+    out property <brush> power-border: name == "black" ? #ffffff : name == "ember" ? #ffe3c7 : name == "forest" ? #ccffe3 : name == "violet" ? #f3e1ff : name == "paper" ? #86aadd : #e4ebff;
+    out property <brush> power-idle-border: name == "black" ? #4a4a4a : name == "ember" ? #68402b : name == "forest" ? #2d644d : name == "violet" ? #57406f : name == "paper" ? #becbd8 : #3b517c;
+    out property <length> radius-large: 24px;
+    out property <length> radius-card: 18px;
+    out property <length> radius-control: 12px;
+}
+
+export struct ProfileRow {
+    id: string,
+    name: string,
+    meta: string,
+    protocol: string,
+    server: string,
+    country: string,
+    latency: string,
+    active: bool,
+    testing: bool,
+    flag: image,
+    has-flag: bool,
+    primary: bool,
+}
+
+export struct SubscriptionRow {
+    id: string,
+    name: string,
+    url: string,
+    count: string,
+    updated: string,
+    error: string,
+    busy: bool,
+}
+
+export struct RuleSetRow {
+    id: string,
+    name: string,
+    desc: string,
+    category: string,
+    // shelby | public | own — для отдельных блоков в «Правилах → Готовые списки».
+    group: string,
+    entries: string,
+    enabled: bool,
+    removable: bool,
+}
+
+export struct DomainRow {
+    id: string,
+    value: string,
+    kind-label: string,
+}
+
+export struct AppRow {
+    id: string,
+    process-name: string,
+    path: string,
+}
+
+export struct ProcessRow {
+    name: string,
+    title: string,
+    path: string,
+    initial: string,
+    instances: string,
+    selected: bool,
+    already-added: bool,
+}
+
+export struct ComponentRow {
+    id: string,
+    kind: string,
+    name: string,
+    subtitle: string,
+    version: string,
+    latest: string,
+    status: string,
+    tone: string,
+    can-update: bool,
+    busy: bool,
+    progress: string,
+    channel: string,
+    installed: bool,
+    repo: string,
+    checked: bool,
+}
+
+export struct DoctorStepRow {
+    number: string,
+    title: string,
+    detail: string,
+    before: string,
+    after: string,
+    status: string,
+    tone: string,
+}
+
+export struct ToastRow {
+    id: string,
+    title: string,
+    message: string,
+    tone: string,
+}
+
+export struct View {
+    page: string,
+    settings-tab: string,
+    rules-tab: string,
+    dialog: string,
+    appearance: string,
+
+    is-connected: bool,
+    is-busy: bool,
+    phase: string,
+    is-admin: bool,
+    version: string,
+    portable: bool,
+    data-dir: string,
+
+    has-profile: bool,
+    has-profiles: bool,
+    profile-count: int,
+    active-profile-id: string,
+    role-summary: string,
+    role-hint: string,
+    hero-title: string,
+    hero-sub: string,
+    secure-label: string,
+    state-kind: string,
+    tech-label: string,
+    server-name: string,
+    server-meta: string,
+    server-protocol: string,
+    server-country: string,
+    latency: string,
+    rx-text: string,
+    tx-text: string,
+    rate-text: string,
+    rate-unit: string,
+    server-flag: image,
+    has-server-flag: bool,
+
+    mode: string,
+    transport: string,
+    tun-stack: string,
+    route-title: string,
+    route-desc: string,
+    route-flow: string,
+    route-note: string,
+    tun-label: string,
+    server-label: string,
+    server-note: string,
+    internet-note: string,
+    active-lists: string,
+
+    discord-enabled: bool,
+    discord-branch: string,
+    discord-status-title: string,
+    discord-status-detail: string,
+    discord-version: string,
+    discord-electron-version: string,
+    discord-phoenix-version: string,
+    discord-clients: string,
+
+    save-state: string,
+    settings-error: string,
+    settings-busy: bool,
+    mixed-port: string,
+    clash-port: string,
+    mtu: string,
+    dns-mode: string,
+    dns-server: string,
+    log-level: string,
+    allow-lan: bool,
+    auto-connect: bool,
+    auto-switch: bool,
+    launch-at-login: bool,
+    start-minimized: bool,
+    tun-fallback: bool,
+    domain-kind: string,
+
+    update-badge: string,
+    update-count: int,
+    has-update: bool,
+    update-checking: bool,
+    updates-checked: bool,
+    updates-error: string,
+    updating-id: string,
+    any-installing: bool,
+    app-version: string,
+    app-latest: string,
+    app-available: bool,
+    app-checking: bool,
+    app-checked: bool,
+    app-staging: bool,
+    app-staged: bool,
+    app-stage-error: string,
+    app-status: string,
+    app-notes: string,
+    app-size: string,
+    app-release-date: string,
+
+    doctor-running: bool,
+    doctor-has-report: bool,
+    doctor-verdict: string,
+    doctor-title: string,
+    doctor-summary: string,
+    doctor-when: string,
+    doctor-fix-applied: bool,
+    doctor-log-open: bool,
+    doctor-log: string,
+
+    logs-text: string,
+    logs-busy: bool,
+    lists-busy: bool,
+    domain-count: int,
+    app-count: int,
+    rules-count: int,
+    shelby-list-count: int,
+    public-list-count: int,
+    own-list-count: int,
+
+    processes-busy: bool,
+    processes-adding: bool,
+    process-count: int,
+    process-selected: int,
+    process-error: string,
+
+    status-hint: string,
+    top-note: string,
+    domain-error: string,
+    app-error: string,
+    qa-mode: bool,
+}
+
+export global Data {
+    in property <View> view;
+    in property <[ProfileRow]> profiles;
+    in property <[SubscriptionRow]> subscriptions;
+    in property <[RuleSetRow]> shelby-rule-sets;
+    in property <[RuleSetRow]> public-rule-sets;
+    in property <[RuleSetRow]> own-rule-sets;
+    in property <[DomainRow]> domain-rules;
+    in property <[AppRow]> app-rules;
+    in property <[ProcessRow]> processes;
+    in property <[ComponentRow]> components;
+    in property <[DoctorStepRow]> doctor-steps;
+    in property <[ToastRow]> toasts;
+}
+
+export global Actions {
+    // Универсальная команда: имя действия + строковый аргумент.
+    callback act(string, string);
+    // Двухстрочные формы: импорт ссылки, подписка (URL + имя).
+    callback share(string);
+    callback subscribe(string, string);
+    callback create-list(string, string);
+    callback save-setting(string, string);
+}

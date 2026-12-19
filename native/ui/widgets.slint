@@ -1,0 +1,529 @@
+import { Theme } from "data.slint";
+
+export global Tone {
+    public pure function fg(tone: string) -> brush {
+        return tone == "ok" ? Theme.success
+            : tone == "warn" ? Theme.orange
+            : tone == "error" ? Theme.danger
+            : tone == "blue" ? Theme.blue
+            : tone == "accent" ? Theme.accent
+            : Theme.muted;
+    }
+    public pure function bg(tone: string) -> brush {
+        return tone == "ok" ? Theme.success-soft
+            : tone == "warn" ? Theme.orange-soft
+            : tone == "error" ? Theme.danger-soft
+            : tone == "blue" ? Theme.blue-soft
+            : tone == "accent" ? Theme.mint-soft
+            : Theme.surface-2;
+    }
+}
+
+// Lucide-подобная монохромная иконка: белый SVG перекрашивается в цвет темы.
+export component Icon inherits Image {
+    in property <length> icon-size: 18px;
+    in property <brush> tint: Theme.muted;
+    width: root.icon-size;
+    height: root.icon-size;
+    colorize: root.tint;
+    image-fit: contain;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: Theme.radius-large;
+    drop-shadow-blur: 26px;
+    drop-shadow-offset-y: 10px;
+    drop-shadow-color: #00000066;
+}
+
+export component SoftPanel inherits Rectangle {
+    background: Theme.paper;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: Theme.radius-card;
+}
+
+export component Dot inherits Rectangle {
+    in property <brush> dot-color: Theme.accent;
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: root.dot-color;
+}
+
+export component AppButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <string> kind: "secondary";
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    callback clicked;
+
+    height: root.compact ? 32px : 42px;
+    min-width: root.compact ? 0px : 96px;
+    border-radius: 11px;
+    border-width: root.kind == "ghost" ? 0px : 1px;
+    border-color: root.kind == "primary" ? Theme.accent-border
+        : root.kind == "danger" ? Theme.danger-line
+        : Theme.line;
+    background: root.kind == "primary" ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : root.kind == "danger" ? (touch.has-hover ? Theme.danger-hover : Theme.danger-soft)
+        : root.kind == "ghost" ? (touch.has-hover ? Theme.surface-2 : transparent)
+        : root.kind == "outline" ? (touch.has-hover ? Theme.surface-3 : Theme.surface-2)
+        : (touch.has-hover ? Theme.surface-3 : Theme.surface-2);
+    opacity: root.enabled ? 1 : 0.42;
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: root.compact ? 10px : 15px;
+        padding-right: root.compact ? 10px : 15px;
+        spacing: 7px;
+        if root.has-icon: Icon {
+            icon-size: root.compact ? 14px : 16px;
+            source: root.icon;
+            tint: root.kind == "primary" ? Theme.accent-ink
+                : root.kind == "danger" ? Theme.danger
+                : Theme.ink-2;
+        }
+        Text {
+            text: root.label;
+            font-family: "Inter";
+            font-size: root.compact ? 11.5px : 12.5px;
+            font-weight: 600;
+            color: root.kind == "primary" ? Theme.accent-ink
+                : root.kind == "danger" ? Theme.danger
+                : Theme.ink;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tint: "muted";
+    in property <length> button-size: 34px;
+    in property <string> tips: "";
+    callback clicked;
+    width: root.button-size;
+    height: root.button-size;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: touch.has-hover ? Theme.surface-3 : Theme.surface;
+
+    Icon {
+        width: parent.width;
+        height: parent.height;
+        icon-size: 16px;
+        source: root.icon;
+        tint: root.tint == "danger" ? Theme.danger : root.tint == "accent" ? Theme.accent : Theme.muted;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 40px;
+    height: 23px;
+    border-radius: 12px;
+    background: root.checked ? Theme.accent : Theme.surface-3;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.line-2;
+    opacity: root.enabled ? 1 : 0.45;
+
+    Rectangle {
+        width: 17px;
+        height: 17px;
+        y: 3px;
+        x: root.checked ? root.width - 20px : 3px;
+        border-radius: 9px;
+        background: root.checked ? Theme.accent-ink : Theme.muted;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component StatusBadge inherits Rectangle {
+    in property <string> label;
+    in property <string> tone: "neutral";
+    in property <bool> dot: true;
+    height: 26px;
+    border-radius: 13px;
+    background: Tone.bg(root.tone);
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        if root.dot: Dot { dot-color: Tone.fg(root.tone); }
+        Text {
+            text: root.label;
+            font-family: "Inter";
+            font-size: 10.5px;
+            font-weight: 600;
+            color: Tone.fg(root.tone);
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Tag inherits Rectangle {
+    in property <string> label;
+    in property <string> tone: "neutral";
+    height: 22px;
+    border-radius: 7px;
+    background: Tone.bg(root.tone);
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 7px;
+        padding-right: 7px;
+        Text {
+            text: root.label;
+            font-family: "JetBrains Mono";
+            font-size: 10px;
+            font-weight: 600;
+            color: Tone.fg(root.tone);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NavTab inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    callback clicked;
+    height: 38px;
+    border-radius: 12px;
+    background: root.active ? Theme.surface-3 : (touch.has-hover ? Theme.surface-2 : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.line-2;
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 15px;
+        padding-right: 15px;
+        spacing: 7px;
+        Icon {
+            icon-size: 16px;
+            source: root.icon;
+            tint: root.active ? Theme.accent : Theme.muted;
+        }
+        Text {
+            text: root.label;
+            font-family: "Inter";
+            font-size: 12.5px;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsTab inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <int> count: 0;
+    callback clicked;
+    height: 38px;
+    border-radius: 11px;
+    background: root.active ? Theme.pine : (touch.has-hover ? Theme.surface-2 : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: root.active ? Theme.line-2 : transparent;
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 15px;
+        padding-right: 15px;
+        spacing: 7px;
+        Icon {
+            icon-size: 15px;
+            source: root.icon;
+            tint: root.active ? Theme.accent : Theme.muted;
+        }
+        Text {
+            text: root.label;
+            font-family: "Inter";
+            font-size: 12px;
+            font-weight: 600;
+            color: root.active ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+        }
+        if root.count > 0: Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.orange;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "\{root.count}";
+                font-family: "JetBrains Mono";
+                font-size: 10px;
+                font-weight: 700;
+                color: Theme.accent-ink;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SegmentButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <bool> active: false;
+    in property <string> kind: "mode";
+    callback clicked;
+    height: 37px;
+    border-radius: 11px;
+    background: root.active
+        ? (root.kind == "mode" ? Theme.pine : Theme.surface-3)
+        : (touch.has-hover ? Theme.surface-2 : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: root.active ? (root.kind == "mode" ? Theme.line-2 : Theme.accent-2) : transparent;
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 7px;
+        if root.has-icon: Icon {
+            icon-size: 15px;
+            source: root.icon;
+            tint: root.active ? (root.kind == "mode" ? Theme.accent : Theme.accent-2) : Theme.muted;
+        }
+        Text {
+            text: root.label;
+            font-family: "Inter";
+            font-size: 11.5px;
+            font-weight: 500;
+            color: root.active ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component InputField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> mono: false;
+    in property <bool> multiline: false;
+    in property <bool> paste-button: false;
+    in property <length> field-height: 42px;
+    callback accepted(string);
+    callback edited(string);
+    height: root.field-height;
+    border-radius: 11px;
+    background: touch.has-hover ? Theme.surface-2 : Theme.paper;
+    border-width: 1px;
+    border-color: root.has-focus ? Theme.accent-2 : Theme.line;
+
+    property <bool> has-focus: input.has-focus;
+    padding-left: 0px;
+    if root.text == "" && root.placeholder != "": Text {
+        x: 14px;
+        y: 0px;
+        height: root.height;
+        width: root.width - (root.paste-button ? 96px : 28px);
+        text: root.placeholder;
+        font-family: root.mono ? "JetBrains Mono" : "Inter";
+        font-size: 12.5px;
+        color: Theme.faint;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 13px;
+        y: 0px;
+        width: root.width - (root.paste-button ? 96px : 26px);
+        height: root.height;
+        text <=> root.text;
+        font-family: root.mono ? "JetBrains Mono" : "Inter";
+        font-size: 12.5px;
+        color: Theme.ink;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.accent-ink;
+        single-line: !root.multiline;
+        wrap: root.multiline ? word-wrap : no-wrap;
+        vertical-alignment: center;
+        accepted => { root.accepted(input.text); }
+        edited => { root.edited(input.text); }
+        // Slint распознаёт Ctrl+C/V по логическому символу клавиши. В русской
+        // раскладке это «с»/«м», поэтому обрабатываем обе раскладки сами.
+        key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.alt {
+                let key = event.text.to-lowercase();
+                if key == "c" || key == "с" {
+                    input.copy();
+                    return accept;
+                }
+                if key == "v" || key == "м" {
+                    input.paste();
+                    return accept;
+                }
+                if key == "x" || key == "ч" {
+                    input.cut();
+                    return accept;
+                }
+                if key == "a" || key == "ф" {
+                    input.select-all();
+                    return accept;
+                }
+                if key == "z" || key == "я" {
+                    input.undo();
+                    return accept;
+                }
+                if key == "y" || key == "н" {
+                    input.redo();
+                    return accept;
+                }
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        clicked => { input.focus(); }
+    }
+    if root.paste-button: Rectangle {
+        x: parent.width - 85px;
+        y: 6px;
+        width: 76px;
+        height: root.height - 12px;
+        border-radius: 8px;
+        background: paste-touch.has-hover ? Theme.surface-3 : Theme.surface-2;
+        border-width: 1px;
+        border-color: Theme.line-2;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Вставить";
+            font-family: "Inter";
+            font-size: 10.5px;
+            font-weight: 600;
+            color: Theme.ink-2;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        paste-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                input.focus();
+                input.paste();
+            }
+        }
+    }
+}
+
+export component ThinDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+export component FieldLabel inherits Text {
+    font-family: "Inter";
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.ink-2;
+}
+
+export component HintText inherits Text {
+    font-family: "Inter";
+    font-size: 11.5px;
+    font-weight: 400;
+    color: Theme.muted;
+    wrap: word-wrap;
+    line-height-factor: 1.22;
+}
+
+export component KickerText inherits Text {
+    font-family: "Inter";
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    color: Theme.accent-2;
+    wrap: word-wrap;
+}
+
+// Настройка с заголовком, описанием и переключателем справа.
+export component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: 60px;
+    background: transparent;
+    HorizontalLayout {
+        padding-left: 0px;
+        padding-right: 0px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-family: "Inter";
+                font-size: 12.5px;
+                font-weight: 600;
+                color: Theme.ink;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.description;
+                font-family: "Inter";
+                font-size: 11px;
+                color: Theme.muted;
+                wrap: word-wrap;
+                line-height-factor: 1.18;
+            }
+        }
+        ToggleSwitch {
+            checked <=> root.checked;
+            enabled: root.enabled;
+            toggled(v) => { root.toggled(v); }
+        }
+    }
+}

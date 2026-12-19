@@ -1,0 +1,850 @@
+import { Theme, Data, Actions, View, ComponentRow } from "data.slint";
+import { ScrollView } from "std-widgets.slint";
+import {
+    Card, SoftPanel, Icon, AppButton, ToggleSwitch, StatusBadge, Tag,
+    SegmentButton, SettingsTab, KickerText, InputField, ToggleRow, ThinDivider, FieldLabel, HintText,
+} from "widgets.slint";
+
+export component OptionCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> glyph: "";
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 66px;
+    border-radius: 14px;
+    background: root.selected ? Theme.mint-soft : (touch.has-hover ? Theme.surface-3 : Theme.surface-2);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent-2 : Theme.line;
+    opacity: root.enabled ? 1 : 0.5;
+
+    HorizontalLayout {
+        padding-left: 15px;
+        padding-right: 15px;
+        cross-axis-alignment: center;
+        spacing: 12px;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            border-width: 1.5px;
+            border-color: root.selected ? Theme.accent : Theme.faint;
+            background: transparent;
+            if root.selected: Rectangle {
+                width: 12px;
+                height: 12px;
+                x: 5px;
+                y: 5px;
+                border-radius: 6px;
+                background: Theme.accent;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-family: "Inter";
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.ink;
+            }
+            Text {
+                text: root.subtitle;
+                font-family: "Inter";
+                font-size: 10.5px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+        }
+        if root.glyph != "": Text {
+            text: root.glyph;
+            font-family: "JetBrains Mono";
+            font-size: 11px;
+            color: root.selected ? Theme.accent : Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ComponentIcon inherits Rectangle {
+    in property <string> kind;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: root.kind == "sing-box" ? Theme.mint-soft
+        : root.kind == "xray" ? Theme.blue-soft
+        : root.kind == "droute-phoenix" ? Theme.orange-soft
+        : Theme.mint-soft;
+    border-width: 1px;
+    border-color: Theme.line;
+
+    if root.kind == "sing-box": Icon {
+        width: 100%; height: 100%; icon-size: 19px;
+        source: @image-url("icons/shield.svg"); tint: Theme.accent-2;
+    }
+    if root.kind == "xray": Icon {
+        width: 100%; height: 100%; icon-size: 19px;
+        source: @image-url("icons/zap.svg"); tint: Theme.blue;
+    }
+    if root.kind == "droute-electron": Icon {
+        width: 100%; height: 100%; icon-size: 19px;
+        source: @image-url("icons/gamepad.svg"); tint: Theme.accent-2;
+    }
+    if root.kind == "droute-phoenix": Icon {
+        width: 100%; height: 100%; icon-size: 19px;
+        source: @image-url("icons/gamepad.svg"); tint: Theme.orange;
+    }
+}
+
+component ComponentCard inherits Rectangle {
+    in property <ComponentRow> component-data;
+    height: 198px;
+    background: Theme.paper;
+    border-width: 1px;
+    border-color: root.component-data.can-update ? Theme.warning-line : Theme.line;
+    border-radius: 18px;
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 15px;
+        padding-bottom: 12px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 9px;
+            ComponentIcon { kind: root.component-data.kind; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.component-data.name;
+                    font-family: "Inter";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.component-data.subtitle;
+                    font-family: "Inter";
+                    font-size: 9.5px;
+                    color: Theme.muted;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+        Rectangle { height: 13px; background: transparent; }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 5px;
+            Text {
+                text: root.component-data.version == "" ? "—" : root.component-data.version;
+                font-family: "JetBrains Mono";
+                font-size: 16px;
+                font-weight: 600;
+                color: Theme.ink;
+            }
+            if root.component-data.can-update: Text {
+                text: "→";
+                font-family: "JetBrains Mono";
+                font-size: 13px;
+                color: Theme.orange;
+            }
+            if root.component-data.can-update: Text {
+                text: root.component-data.latest;
+                font-family: "JetBrains Mono";
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.orange;
+            }
+        }
+        Rectangle { height: 7px; background: transparent; }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 6px;
+            Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                background: root.component-data.tone == "ok" ? Theme.accent-2
+                    : root.component-data.tone == "warn" ? Theme.orange
+                    : root.component-data.tone == "error" ? Theme.danger : Theme.faint;
+            }
+            Text {
+                text: root.component-data.status;
+                font-family: "Inter";
+                font-size: 10.5px;
+                font-weight: 500;
+                color: root.component-data.tone == "warn" ? Theme.orange : Theme.muted;
+                wrap: no-wrap;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.component-data.progress != "": Text {
+            text: root.component-data.progress;
+            font-family: "Inter";
+            font-size: 9.5px;
+            color: Theme.ink-2;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Rectangle { vertical-stretch: 1; min-height: 10px; background: transparent; }
+        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle { height: 10px; background: transparent; }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 8px;
+            if root.component-data.can-update: AppButton {
+                label: root.component-data.busy ? (root.component-data.progress != "" ? root.component-data.progress : "Обновляем…") : "Обновить";
+                icon: @image-url("icons/download.svg");
+                kind: "primary";
+                compact: true;
+                enabled: !root.component-data.busy && !Data.view.any-installing;
+                clicked => { Actions.act("update", root.component-data.id); }
+            }
+            if !root.component-data.can-update && root.component-data.checked: HorizontalLayout {
+                cross-axis-alignment: center;
+                spacing: 4px;
+                Icon { icon-size: 13px; source: @image-url("icons/check.svg"); tint: Theme.accent-2; }
+                Text {
+                    text: "Проверено";
+                    font-family: "Inter";
+                    font-size: 10px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text {
+                text: root.component-data.channel;
+                font-family: "Inter";
+                font-size: 9px;
+                color: Theme.faint;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component ComponentsPanel inherits Card {
+    in property <bool> show-heading: true;
+    background: Theme.surface;
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 20px;
+        padding-bottom: 20px;
+        spacing: 0px;
+        if root.show-heading: HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Компоненты";
+                    font-family: "Inter";
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                }
+                Text {
+                    text: "Ядра VPN и droute для Discord. Обновляются отдельно от приложения.";
+                    font-family: "Inter";
+                    font-size: 11.5px;
+                    color: Theme.muted;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+            AppButton {
+                label: Data.view.update-checking ? "Проверяем…" : "Проверить всё";
+                icon: @image-url("icons/refresh.svg");
+                kind: "outline";
+                compact: true;
+                enabled: !Data.view.update-checking;
+                clicked => { Actions.act("updates-check", ""); }
+            }
+        }
+        Rectangle { height: 15px; background: transparent; }
+        HorizontalLayout {
+            spacing: 12px;
+            cross-axis-alignment: start;
+            for c in Data.components : ComponentCard {
+                component-data: c;
+                horizontal-stretch: 1;
+            }
+        }
+        if Data.view.updates-error != "": Text {
+            text: Data.view.updates-error;
+            font-family: "Inter";
+            font-size: 11px;
+            color: Theme.orange;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component AppUpdateCard inherits Card {
+    background: @linear-gradient(150deg, Theme.hero-start 0%, Theme.hero-mid 55%, Theme.hero-end 100%);
+    min-height: 220px;
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 21px;
+        padding-bottom: 19px;
+        spacing: 0px;
+        HorizontalLayout {
+            alignment: space-between;
+            cross-axis-alignment: center;
+            spacing: 8px;
+            Text { text: "Обновление ShelbyThrone"; font-family: "Inter"; font-size: 16px; font-weight: 600; color: Theme.ink; }
+            if Data.view.app-checked: StatusBadge {
+                label: Data.view.app-available ? "Доступно " + Data.view.app-latest
+                    : (Data.view.app-staged ? "Готово к запуску" : "Проверено");
+                tone: Data.view.app-available || Data.view.app-staged ? "warn" : "ok";
+                height: 24px;
+            }
+        }
+        Rectangle { height: 10px; background: transparent; }
+        HorizontalLayout {
+            cross-axis-alignment: end;
+            spacing: 9px;
+            Text {
+                text: Data.view.app-available ? Data.view.app-latest : Data.view.app-version;
+                font-family: "Inter";
+                font-size: 35px;
+                font-weight: 600;
+                letter-spacing: -1px;
+                color: Theme.ink;
+            }
+            Text {
+                text: Data.view.app-available ? "вместо " + Data.view.app-version : Data.view.app-status;
+                font-family: "Inter";
+                font-size: 11px;
+                color: Theme.muted;
+                vertical-alignment: bottom;
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            if Data.view.app-size != "": Text {
+                text: Data.view.app-size;
+                font-family: "JetBrains Mono";
+                font-size: 10px;
+                color: Theme.faint;
+                vertical-alignment: bottom;
+            }
+        }
+        Rectangle { height: 7px; background: transparent; }
+        Text {
+            text: Data.view.app-available
+                ? "Новая версия установится поверх текущей. Профили, подписки, правила и настройки сохранятся."
+                : "Проверим, вышла ли новая версия. Установка начнётся только после вашего нажатия.";
+            font-family: "Inter";
+            font-size: 11.5px;
+            color: Theme.muted;
+            wrap: word-wrap;
+            line-height-factor: 1.22;
+        }
+        if Data.view.app-notes != "": Rectangle {
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 11px;
+                spacing: 4px;
+                Text { text: "ЧТО ИЗМЕНИЛОСЬ"; font-family: "Inter"; font-size: 9px; font-weight: 700; letter-spacing: 1px; color: Theme.accent-2; }
+                Text {
+                    text: Data.view.app-notes;
+                    font-family: "Inter";
+                    font-size: 10.5px;
+                    color: Theme.ink-2;
+                    wrap: word-wrap;
+                    line-height-factor: 1.22;
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; min-height: 12px; background: transparent; }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 12px;
+            AppButton {
+                label: Data.view.app-staging ? "Подготовка…"
+                    : Data.view.app-checking ? "Проверяем…"
+                    : Data.view.app-staged ? "Перезапустить и установить"
+                    : Data.view.app-available ? "Установить обновление" : "Проверить обновления";
+                icon: @image-url("icons/download.svg");
+                kind: "primary";
+                enabled: !Data.view.app-checking && !Data.view.app-staging;
+                clicked => { Actions.act("app-update", ""); }
+            }
+            Text {
+                text: Data.view.app-staged ? "Файл уже скачан и проверен" : "Безопасно: с проверкой и возможностью отката";
+                font-family: "Inter";
+                font-size: 10px;
+                color: Data.view.app-staged ? Theme.accent-2 : Theme.faint;
+            }
+        }
+        if Data.view.app-stage-error != "": Text {
+            text: Data.view.app-stage-error;
+            font-family: "Inter";
+            font-size: 10.5px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component DiscordSettingsCard inherits Card {
+    background: Theme.surface;
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 21px;
+        padding-bottom: 20px;
+        spacing: 0px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 12px;
+            Rectangle {
+                width: 40px; height: 40px; border-radius: 13px;
+                background: Theme.pine; border-width: 1px; border-color: Theme.line-2;
+                Icon { width: 100%; height: 100%; icon-size: 20px; source: @image-url("icons/gamepad.svg"); tint: Theme.accent; }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text { text: "Discord через VPN"; font-family: "Inter"; font-size: 16px; font-weight: 600; color: Theme.ink; }
+                Text {
+                    text: "Голос, видео и демонстрация экрана — всегда через VPN, отдельно от списков";
+                    font-family: "Inter"; font-size: 10.5px; color: Theme.muted;
+                    wrap: word-wrap; line-height-factor: 1.15;
+                }
+            }
+            ToggleSwitch {
+                checked: Data.view.discord-enabled;
+                toggled(v) => { Actions.act("discord", v ? "true" : "false"); }
+            }
+        }
+        Rectangle { height: 16px; background: transparent; }
+        HorizontalLayout {
+            spacing: 9px;
+            cross-axis-alignment: center;
+            Rectangle {
+                width: 7px; height: 7px; border-radius: 4px;
+                background: Data.view.discord-enabled ? Theme.success : Theme.faint;
+            }
+            Text {
+                text: Data.view.discord-clients;
+                font-family: "Inter"; font-size: 11px; color: Theme.ink-2;
+                wrap: word-wrap; horizontal-stretch: 1;
+            }
+        }
+        Rectangle { height: 10px; background: transparent; }
+        Rectangle {
+            min-height: 56px;
+            border-radius: 14px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px;
+                spacing: 11px; cross-axis-alignment: center;
+                Rectangle {
+                    width: 4px; height: 28px; border-radius: 2px;
+                    background: Data.view.discord-enabled ? Theme.accent : Theme.faint;
+                }
+                VerticalLayout {
+                    spacing: 2px; horizontal-stretch: 1;
+                    Text {
+                        text: Data.view.discord-status-title;
+                        font-family: "Inter"; font-size: 12px; font-weight: 600; color: Theme.ink;
+                    }
+                    Text {
+                        text: Data.view.discord-status-detail;
+                        font-family: "Inter"; font-size: 10.5px; color: Theme.muted;
+                        wrap: word-wrap; line-height-factor: 1.2;
+                    }
+                }
+            }
+        }
+        Rectangle { height: 13px; background: transparent; }
+        HintText { text: "Когда переключатель включён, весь трафик Discord идёт через VPN — даже если Discord нет в выбранных списках. Выключите его, чтобы Discord снова подчинялся общим правилам маршрутизации. Работает с обычным Discord, PTB, Canary и Discord Phoenix; выбирать клиент не нужно."; }
+    }
+}
+
+component SectionTitle inherits Text {
+    text: "Подключение";
+    font-family: "Inter";
+    font-size: 16px;
+    font-weight: 600;
+    color: Theme.ink;
+}
+
+component ThemeCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <color> preview-bg;
+    in property <color> preview-surface;
+    in property <color> preview-accent;
+    in property <color> preview-ink;
+    in property <bool> selected: false;
+    callback clicked;
+    height: 150px;
+    border-radius: 18px;
+    background: Theme.paper;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.line;
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 12px;
+        padding-bottom: 11px;
+        spacing: 6px;
+        Rectangle {
+            height: 70px;
+            border-radius: 12px;
+            background: root.preview-bg;
+            clip: true;
+            Rectangle {
+                x: 11px; y: 12px; width: 42px; height: 10px; border-radius: 5px;
+                background: root.preview-ink;
+            }
+            Rectangle {
+                x: 11px; y: 30px; width: 60%; height: 7px; border-radius: 4px;
+                background: root.preview-ink;
+                opacity: 0.45;
+            }
+            Rectangle {
+                x: 11px; y: 46px; width: 46px; height: 15px; border-radius: 7px;
+                background: root.preview-accent;
+            }
+            Rectangle {
+                x: parent.width - 61px; y: 11px; width: 50px; height: 48px; border-radius: 11px;
+                background: root.preview-surface;
+                border-width: 1px;
+                border-color: root.preview-accent;
+                opacity: 0.95;
+            }
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            cross-axis-alignment: center;
+            Text { text: root.title; font-family: "Inter"; font-size: 12px; font-weight: 600; color: Theme.ink; }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            if root.selected: Text { text: "выбрана"; font-family: "Inter"; font-size: 9.5px; font-weight: 600; color: Theme.accent; }
+        }
+        Text { text: root.subtitle; font-family: "Inter"; font-size: 10px; color: Theme.muted; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    property <View> v: Data.view;
+    property <string> mixedText: Data.view.mixed-port;
+    property <string> clashText: Data.view.clash-port;
+    property <string> mtuText: Data.view.mtu;
+    property <string> dnsText: Data.view.dns-server;
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        padding-top: 12px;
+        padding-bottom: 22px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            cross-axis-alignment: end;
+            spacing: 14px;
+            VerticalLayout {
+                spacing: 5px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Настройки";
+                    font-family: "Inter";
+                    font-size: 30px;
+                    font-weight: 600;
+                    letter-spacing: -0.8px;
+                    color: Theme.ink;
+                }
+                Text {
+                    text: "Сеть, Discord и обслуживание приложения";
+                    font-family: "Inter";
+                    font-size: 12px;
+                    color: Theme.muted;
+                }
+            }
+            if root.v.save-state == "saved": StatusBadge { label: "Изменения сохранены"; tone: "ok"; height: 28px; }
+            if root.v.save-state == "saving": StatusBadge { label: "Сохраняем…"; tone: "warn"; height: 28px; }
+            if root.v.save-state == "error": StatusBadge { label: "Ошибка сохранения"; tone: "error"; height: 28px; }
+            if root.v.save-state == "": StatusBadge { label: "Автосохранение"; tone: "neutral"; height: 28px; dot: false; }
+        }
+        Rectangle { height: 14px; background: transparent; }
+
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 2px;
+            SettingsTab { label: "Подключение"; icon: @image-url("icons/sliders.svg"); active: root.v.settings-tab == "connection"; clicked => { Actions.act("settings-tab", "connection"); } }
+            SettingsTab { label: "Discord"; icon: @image-url("icons/gamepad.svg"); active: root.v.settings-tab == "discord"; clicked => { Actions.act("settings-tab", "discord"); } }
+            SettingsTab { label: "Обновления"; icon: @image-url("icons/download.svg"); active: root.v.settings-tab == "updates"; count: root.v.update-count; clicked => { Actions.act("settings-tab", "updates"); } }
+            SettingsTab { label: "Оформление"; icon: @image-url("icons/palette.svg"); active: root.v.settings-tab == "appearance"; clicked => { Actions.act("settings-tab", "appearance"); } }
+            SettingsTab { label: "Дополнительно"; icon: @image-url("icons/wrench.svg"); active: root.v.settings-tab == "advanced"; clicked => { Actions.act("settings-tab", "advanced"); } }
+            Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle { height: 14px; background: transparent; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 14px;
+
+                // ------------------------------------------------------------------ ОБНОВЛЕНИЯ И КОМПОНЕНТЫ
+                if root.v.settings-tab == "updates": VerticalLayout { spacing: 14px;
+                    AppUpdateCard { }
+                    ComponentsPanel { }
+                }
+
+
+                // ------------------------------------------------------------------ ПОДКЛЮЧЕНИЕ
+
+                if root.v.settings-tab == "connection": VerticalLayout { spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        cross-axis-alignment: start;
+                        Card {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 16px;
+                                spacing: 9px;
+                                KickerText { text: "МАРШРУТИЗАЦИЯ"; }
+                                SectionTitle { text: "Какой трафик идёт через VPN"; }
+                                HintText { text: "Режим применяется сразу при подключении. При смене TUN ↔ системный прокси ядро перезапускается."; }
+                                OptionCard {
+                                    title: "Весь трафик — через VPN";
+                                    subtitle: "TUN перехватывает соединения всех приложений. Правила не используются.";
+                                    glyph: "FULL";
+                                    selected: root.v.mode == "full";
+                                    clicked => { Actions.act("mode", "full"); }
+                                }
+                                OptionCard {
+                                    title: "Только выбранное — в VPN";
+                                    subtitle: "Списки, домены и приложения идут через VPN. Остальное — напрямую.";
+                                    glyph: "SELECTED";
+                                    selected: root.v.mode == "selected";
+                                    clicked => { Actions.act("mode", "selected"); }
+                                }
+                            }
+                        }
+                        Card {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 16px;
+                                spacing: 9px;
+                                KickerText { text: "ТРАНСПОРТ"; }
+                                SectionTitle { text: "TUN или системный прокси"; }
+                                HintText { text: "Оба способа остаются на выбор. TUN нужен для режима «Весь трафик» и приложений, которые не умеют системный прокси. При выборе TUN ShelbyThrone сам запросит права администратора через UAC и перезапустится."; }
+                                OptionCard {
+                                    title: "TUN";
+                                    subtitle: "Виртуальный адаптер, перехват на устройстве. Стек: " + root.v.tun-stack;
+                                    glyph: "TUN";
+                                    selected: root.v.transport == "tun";
+                                    clicked => { Actions.act("transport", "tun"); }
+                                }
+                                OptionCard {
+                                    title: "Системный прокси";
+                                    subtitle: "WinINet-настройки Windows. Работает для браузеров и приложений, которые их читают.";
+                                    glyph: "PROXY";
+                                    selected: root.v.transport == "system";
+                                    clicked => { Actions.act("transport", "system"); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Стек TUN:"; font-family: "Inter"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                                    SegmentButton { label: "gVisor"; has-icon: false; active: root.v.tun-stack == "gvisor"; clicked => { Actions.act("setting", "tun-stack=gvisor"); } }
+                                    SegmentButton { label: "Mixed"; has-icon: false; active: root.v.tun-stack == "mixed"; clicked => { Actions.act("setting", "tun-stack=mixed"); } }
+                                    SegmentButton { label: "System"; has-icon: false; active: root.v.tun-stack == "system"; clicked => { Actions.act("setting", "tun-stack=system"); } }
+                                }
+                                ToggleRow {
+                                    title: "Автоматически откатываться с TUN";
+                                    description: "Если TUN недоступен, использовать системный прокси вместо ошибки подключения.";
+                                    checked: root.v.tun-fallback;
+                                    toggled(v) => { Actions.act("setting", v ? "tun-fallback=true" : "tun-fallback=false"); }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding-left: 22px; padding-right: 22px; padding-top: 16px; padding-bottom: 14px;
+                            spacing: 2px;
+                            KickerText { text: "ПОВЕДЕНИЕ ПРИ ЗАПУСКЕ"; }
+                            SectionTitle { text: "Подключение и запуск"; }
+                            Rectangle { height: 5px; background: transparent; }
+                            ToggleRow { title: "Автоподключение при запуске"; description: "Сразу поднимать VPN при старте ShelbyThrone."; checked: root.v.auto-connect; toggled(v) => { Actions.act("setting", v ? "auto-connect=true" : "auto-connect=false"); } }
+                            ToggleRow { title: "Автопереключение при обрыве"; description: "Переключиться примерно через 6–8 секунд без ответа. Сначала основные серверы, затем резервные; когда оборвавшийся снова оживёт — вернуться на него."; checked: root.v.auto-switch; toggled(v) => { Actions.act("setting", v ? "auto-switch=true" : "auto-switch=false"); } }
+                            ToggleRow { title: "Запускать при входе в Windows"; description: "Добавить ShelbyThrone в автозагрузку текущего пользователя."; checked: root.v.launch-at-login; toggled(v) => { Actions.act("setting", v ? "launch-at-login=true" : "launch-at-login=false"); } }
+                            ToggleRow { title: "Стартовать свёрнутым в трей"; description: "Окно не появится при входе в Windows; управление останется в трее."; checked: root.v.start-minimized; toggled(v) => { Actions.act("setting", v ? "start-minimized=true" : "start-minimized=false"); } }
+                        }
+                    }
+                }
+
+
+                // ------------------------------------------------------------------ DISCORD
+
+                if root.v.settings-tab == "discord": VerticalLayout { spacing: 14px;
+                    DiscordSettingsCard { }
+                }
+
+
+                // ------------------------------------------------------------------ ОФОРМЛЕНИЕ
+
+                if root.v.settings-tab == "appearance": VerticalLayout { spacing: 14px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        KickerText { text: "ТЕМА"; }
+                        SectionTitle { text: "Оформление"; }
+                        HintText { text: "Выберите настроение интерфейса. Тема применится сразу и сохранится для следующих запусков."; }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        ThemeCard {
+                            title: "Чёрная"; subtitle: "Абсолютный чёрный"; horizontal-stretch: 1;
+                            preview-bg: #000000; preview-surface: #1b1b1b; preview-accent: #f0f0f0; preview-ink: #f7f7f7;
+                            selected: root.v.appearance == "black";
+                            clicked => { Actions.act("setting", "appearance=black"); }
+                        }
+                        ThemeCard {
+                            title: "Полярная ночь"; subtitle: "Холодный синий"; horizontal-stretch: 1;
+                            preview-bg: #070a12; preview-surface: #1b2c4d; preview-accent: #8eabff; preview-ink: #f4f7ff;
+                            selected: root.v.appearance == "polar";
+                            clicked => { Actions.act("setting", "appearance=polar"); }
+                        }
+                        ThemeCard {
+                            title: "Уголь"; subtitle: "Тёплый оранжевый"; horizontal-stretch: 1;
+                            preview-bg: #120b08; preview-surface: #4b2a18; preview-accent: #ff985a; preview-ink: #fff3e8;
+                            selected: root.v.appearance == "ember";
+                            clicked => { Actions.act("setting", "appearance=ember"); }
+                        }
+                        ThemeCard {
+                            title: "Хвоя"; subtitle: "Лесной зелёный"; horizontal-stretch: 1;
+                            preview-bg: #05100c; preview-surface: #164b36; preview-accent: #68e0a0; preview-ink: #effcf4;
+                            selected: root.v.appearance == "forest";
+                            clicked => { Actions.act("setting", "appearance=forest"); }
+                        }
+                        ThemeCard {
+                            title: "Ирис"; subtitle: "Мягкий фиолетовый"; horizontal-stretch: 1;
+                            preview-bg: #0c0816; preview-surface: #3c2868; preview-accent: #c89eff; preview-ink: #f8f0ff;
+                            selected: root.v.appearance == "violet";
+                            clicked => { Actions.act("setting", "appearance=violet"); }
+                        }
+                        ThemeCard {
+                            title: "Дневная"; subtitle: "Светлая"; horizontal-stretch: 1;
+                            preview-bg: #e9edf1; preview-surface: #dbe8ff; preview-accent: #2563c9; preview-ink: #19232e;
+                            selected: root.v.appearance == "paper";
+                            clicked => { Actions.act("setting", "appearance=paper"); }
+                        }
+                    }
+                }
+
+
+                // ------------------------------------------------------------------ ПРОДВИНУТЫЕ
+
+                if root.v.settings-tab == "advanced": VerticalLayout { spacing: 14px;
+                    Card {
+                        VerticalLayout {
+                            padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 16px;
+                            spacing: 9px;
+                            KickerText { text: "ПОДКЛЮЧЕНИЕ"; }
+                            SectionTitle { text: "Порты, DNS и MTU"; }
+                            HintText { text: "Обычно здесь ничего менять не нужно. Пригодится, если стандартный порт уже занят другой программой."; }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    spacing: 4px; horizontal-stretch: 1;
+                                    FieldLabel { text: "Mixed-порт"; }
+                                    InputField { text <=> root.mixedText; placeholder: "20808"; mono: true; }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px; horizontal-stretch: 1;
+                                    FieldLabel { text: "Clash API"; }
+                                    InputField { text <=> root.clashText; placeholder: "20809"; mono: true; }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px; horizontal-stretch: 1;
+                                    FieldLabel { text: "MTU"; }
+                                    InputField { text <=> root.mtuText; placeholder: "1400"; mono: true; }
+                                }
+                            }
+                            FieldLabel { text: "DNS-сервер"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 3px; horizontal-stretch: 1;
+                                    InputField { text <=> root.dnsText; placeholder: "1.1.1.1"; mono: true; }
+                                }
+                                SegmentButton { label: "Системный"; has-icon: false; active: root.v.dns-mode == "system"; clicked => { Actions.act("setting", "dns-mode=system"); } }
+                                SegmentButton { label: "DoH"; has-icon: false; active: root.v.dns-mode == "https"; clicked => { Actions.act("setting", "dns-mode=https"); } }
+                                SegmentButton { label: "UDP"; has-icon: false; active: root.v.dns-mode == "udp"; clicked => { Actions.act("setting", "dns-mode=udp"); } }
+                                SegmentButton { label: "TCP"; has-icon: false; active: root.v.dns-mode == "tcp"; clicked => { Actions.act("setting", "dns-mode=tcp"); } }
+                            }
+                            HintText { text: "В полном режиме DNS идёт через VPN. Адрес VPN-сервера исключается из маршрута автоматически."; }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 10px; cross-axis-alignment: center;
+                                AppButton {
+                                    label: "Сохранить"; icon: @image-url("icons/check.svg"); kind: "primary";
+                                    clicked => {
+                                        Actions.save-setting("mixed-port", root.mixedText);
+                                        Actions.save-setting("clash-port", root.clashText);
+                                        Actions.save-setting("mtu", root.mtuText);
+                                        Actions.save-setting("dns-server", root.dnsText);
+                                    }
+                                }
+                                if root.v.settings-error != "": Text { text: root.v.settings-error; font-family: "Inter"; font-size: 10.5px; color: Theme.danger; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding-left: 22px; padding-right: 22px; padding-top: 16px; padding-bottom: 14px;
+                            spacing: 6px;
+                            KickerText { text: "ОБСЛУЖИВАНИЕ"; }
+                            SectionTitle { text: "Данные и резервные копии"; }
+                            HorizontalLayout {
+                                spacing: 9px; cross-axis-alignment: center;
+                                AppButton { label: "Журнал"; icon: @image-url("icons/terminal.svg"); kind: "outline"; compact: true; clicked => { Actions.act("dialog", "logs"); } }
+                                AppButton { label: "Открыть папку данных"; icon: @image-url("icons/folder.svg"); kind: "outline"; compact: true; clicked => { Actions.act("open-data", ""); } }
+                                AppButton { label: "Экспорт"; icon: @image-url("icons/upload.svg"); kind: "outline"; compact: true; clicked => { Actions.act("backup-export", ""); } }
+                                AppButton { label: "Импорт"; icon: @image-url("icons/download.svg"); kind: "outline"; compact: true; clicked => { Actions.act("backup-import", ""); } }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                AppButton { label: "Перезапустить"; icon: @image-url("icons/refresh.svg"); kind: "outline"; compact: true; clicked => { Actions.act("restart", ""); } }
+                            }
+                            ToggleRow { title: "Разрешить подключения из локальной сети"; description: "Разрешить другим устройствам в этой сети пользоваться VPN-подключением."; checked: root.v.allow-lan; toggled(v) => { Actions.act("setting", v ? "allow-lan=true" : "allow-lan=false"); } }
+                            ToggleRow { title: "Подробный журнал"; description: "Записывать больше технических сведений — пригодится при поиске проблемы."; checked: root.v.log-level == "debug"; toggled(v) => { Actions.act("setting", v ? "log-level=debug" : "log-level=info"); } }
+                        }
+                    }
+                }
+                Rectangle { height: 12px; background: transparent; }
+            }
+        }
+    }
+}

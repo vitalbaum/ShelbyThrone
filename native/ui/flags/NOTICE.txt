@@ -1,0 +1,1 @@
+﻿Country flag PNGs generated from flag-icons 7.9.0 (MIT). https://github.com/lipis/flag-icons

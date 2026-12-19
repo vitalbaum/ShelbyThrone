@@ -352,7 +352,7 @@ pub fn run_doctor(state: &Arc<AppState>, options: DoctorOptions) -> DoctorReport
     let is_admin = state.is_admin;
     let mut steps: Vec<DoctorStep> = Vec::new();
     let mut tlog: Vec<String> = Vec::new();
-    let cores = state.cores.clone();
+    let cores = state.cores.lock().unwrap_or_else(|e| e.into_inner()).clone();
     tl(
         &mut tlog,
         &format!(

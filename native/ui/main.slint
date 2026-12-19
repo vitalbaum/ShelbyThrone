@@ -1,0 +1,808 @@
+import { Theme, Data, Actions, View, ProfileRow, ProcessRow, ToastRow } from "data.slint";
+export { Data, Actions, Theme } from "data.slint";
+import {
+    Icon, AppButton, IconButton, StatusBadge, SoftPanel, KickerText, HintText,
+    InputField, Dot, NavTab,
+} from "widgets.slint";
+import { HomePage } from "home.slint";
+import { SettingsPage } from "settings.slint";
+import { RulesPage } from "rules.slint";
+import { DiagnosticsPage } from "diagnostics.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// В Slint 1.19 шрифты подключаются import-ом: family становится доступна всем .slint файлам.
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Medium.ttf";
+import "fonts/Inter-SemiBold.ttf";
+import "fonts/Inter-Bold.ttf";
+import "fonts/JetBrainsMono-Regular.ttf";
+import "fonts/JetBrainsMono-Medium.ttf";
+import "fonts/JetBrainsMono-SemiBold.ttf";
+import "fonts/JetBrainsMono-Bold.ttf";
+
+component UpdatePill inherits Rectangle {
+    property <View> v: Data.view;
+    height: 36px;
+    border-radius: 18px;
+    background: root.v.has-update ? Theme.surface-2 : Theme.surface;
+    border-width: 1px;
+    border-color: root.v.has-update ? Theme.warning-line : Theme.line;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 7px;
+        Rectangle {
+            width: 6px; height: 6px; border-radius: 3px;
+            background: root.v.has-update ? Theme.orange : Theme.accent-2;
+        }
+        Text {
+            text: root.v.update-badge;
+            font-family: "Inter";
+            font-size: 11px;
+            font-weight: 500;
+            color: root.v.has-update ? Theme.ink : Theme.ink-2;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Icon { icon-size: 14px; source: @image-url("icons/download.svg"); tint: root.v.has-update ? Theme.orange : Theme.accent-2; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Actions.act("go-updates", ""); }
+    }
+}
+
+component TopBar inherits Rectangle {
+    property <View> v: Data.view;
+    height: 78px;
+    background: transparent;
+
+    // Полоса перетаскивания окна: дочерние кнопки остаются кликабельными.
+    WindowMoveArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+
+    HorizontalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        cross-axis-alignment: center;
+        spacing: 0px;
+
+        HorizontalLayout {
+            width: 270px;
+            cross-axis-alignment: start;
+            spacing: 11px;
+            Icon {
+                width: 40px;
+                height: 40px;
+                icon-size: 40px;
+                source: @image-url("assets/brand-glyph.svg");
+                tint: Theme.accent;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+                Text {
+                    text: "ShelbyThrone";
+                    font-family: "Inter";
+                    font-size: 18px;
+                    font-weight: 600;
+                    letter-spacing: -0.3px;
+                    color: Theme.ink;
+                }
+                Text {
+                    text: "нас ебут, а мы крепчаем";
+                    font-family: "Inter";
+                    font-size: 9.5px;
+                    font-weight: 500;
+                    letter-spacing: 0.1px;
+                    color: Theme.muted;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+
+        Rectangle {
+            height: 46px;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.paper;
+            HorizontalLayout {
+                padding: 4px;
+                spacing: 2px;
+                cross-axis-alignment: center;
+                NavTab {
+                    label: "Подключение";
+                    icon: @image-url("icons/home.svg");
+                    active: root.v.page == "home";
+                    clicked => { Actions.act("navigate", "home"); }
+                }
+                NavTab {
+                    label: "Правила";
+                    icon: @image-url("icons/list.svg");
+                    active: root.v.page == "rules" || root.v.page == "apps";
+                    clicked => { Actions.act("navigate", "rules"); }
+                }
+                NavTab {
+                    label: "Диагностика";
+                    icon: @image-url("icons/wrench.svg");
+                    active: root.v.page == "diagnostics" || root.v.page == "doctor";
+                    clicked => { Actions.act("navigate", "diagnostics"); }
+                }
+                NavTab {
+                    label: "Настройки";
+                    icon: @image-url("icons/settings.svg");
+                    active: root.v.page == "settings" || root.v.page == "updates";
+                    clicked => { Actions.act("navigate", "settings"); }
+                }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+
+        HorizontalLayout {
+            width: 270px;
+            alignment: LayoutAlignment.end;
+            cross-axis-alignment: center;
+            spacing: 9px;
+            UpdatePill { }
+            IconButton {
+                icon: @image-url("icons/dots.svg");
+                button-size: 36px;
+                tint: "muted";
+                clicked => { Actions.act("dialog", "menu"); }
+            }
+        }
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> danger: false;
+    callback clicked;
+    height: 38px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.surface-3 : transparent;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 9px;
+        Icon { icon-size: 16px; source: root.icon; tint: root.danger ? Theme.danger : Theme.muted; }
+        Text { text: root.label; font-family: "Inter"; font-size: 12px; font-weight: 500; color: root.danger ? Theme.danger : Theme.ink-2; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component MenuOverlay inherits Rectangle {
+    background: transparent;
+
+    TouchArea {
+        mouse-cursor: default;
+        clicked => { Actions.act("dialog", ""); }
+    }
+    Rectangle {
+        x: parent.width - 260px;
+        y: 70px;
+        width: 226px;
+        height: 300px;
+        border-radius: 18px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line-2;
+        drop-shadow-blur: 34px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: #00000088;
+        VerticalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 9px;
+            padding-bottom: 8px;
+            spacing: 2px;
+            Text { text: "SHELBYTHRONE"; font-family: "JetBrains Mono"; font-size: 8.5px; letter-spacing: 1px; color: Theme.faint; padding-left: 10px; padding-top: 3px; padding-bottom: 4px; }
+            MenuItem { label: "Профили и подписки"; icon: @image-url("icons/user.svg"); clicked => { Actions.act("dialog", "profiles"); } }
+            MenuItem { label: "Журнал приложения"; icon: @image-url("icons/terminal.svg"); clicked => { Actions.act("dialog", "logs"); } }
+            MenuItem { label: "Открыть папку данных"; icon: @image-url("icons/folder.svg"); clicked => { Actions.act("open-data", ""); } }
+            MenuItem { label: "Перезапустить"; icon: @image-url("icons/refresh.svg"); clicked => { Actions.act("restart", ""); } }
+            Rectangle { height: 1px; background: Theme.line; }
+            MenuItem { label: "Свернуть в трей"; icon: @image-url("icons/minus.svg"); clicked => { Actions.act("hide", ""); } }
+            MenuItem { label: "Выход"; icon: @image-url("icons/x.svg"); danger: true; clicked => { Actions.act("quit", ""); } }
+        }
+    }
+}
+
+component DialogShell inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <length> box-width: 600px;
+    in property <length> box-height: 520px;
+    callback dismissed;
+    background: Theme.overlay;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+    Rectangle {
+        x: (parent.width - root.box-width) / 2;
+        y: (parent.height - root.box-height) / 2;
+        width: root.box-width;
+        height: root.box-height;
+        border-radius: 24px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line-2;
+        drop-shadow-blur: 48px;
+        drop-shadow-offset-y: 22px;
+        drop-shadow-color: #00000099;
+
+        TouchArea { }
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 20px;
+            spacing: 10px;
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: root.title; font-family: "Inter"; font-size: 21px; font-weight: 600; color: Theme.ink; }
+                    if root.subtitle != "": Text { text: root.subtitle; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                }
+                IconButton { icon: @image-url("icons/x.svg"); clicked => { root.dismissed(); } }
+            }
+            @children
+        }
+    }
+}
+
+component ProfileDialogContent inherits Rectangle {
+    background: transparent;
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            AppButton { label: "По ссылке"; icon: @image-url("icons/plus.svg"); kind: "primary"; compact: true; clicked => { Actions.act("dialog", "share"); } }
+            AppButton { label: "Подписка"; icon: @image-url("icons/download.svg"); kind: "outline"; compact: true; clicked => { Actions.act("dialog", "subscription"); } }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text { text: "Соединения не шифруются без профиля"; font-family: "Inter"; font-size: 10px; color: Theme.faint; vertical-alignment: center; }
+        }
+        Rectangle {
+            height: 80px;
+            border-radius: 14px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 11px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 4px;
+                    height: 42px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+                VerticalLayout {
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "КАК РАБОТАЕТ АВТОПЕРЕКЛЮЧЕНИЕ";
+                            font-family: "Inter";
+                            font-size: 9px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
+                            color: Theme.accent-2;
+                        }
+                        Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+                        Text {
+                            text: Data.view.role-summary;
+                            font-family: "JetBrains Mono";
+                            font-size: 9px;
+                            color: Theme.muted;
+                        }
+                    }
+                    Text {
+                        text: Data.view.role-hint;
+                        font-family: "Inter";
+                        font-size: 10.5px;
+                        color: Theme.ink-2;
+                        wrap: word-wrap;
+                        line-height-factor: 1.2;
+                    }
+                }
+            }
+        }
+        if Data.view.profile-count == 0: Rectangle {
+            vertical-stretch: 1; background: Theme.paper; border-radius: 16px; border-width: 1px; border-color: Theme.line;
+            VerticalLayout {
+                alignment: center; cross-axis-alignment: center; spacing: 8px;
+                Image { width: 50px; height: 50px; source: @image-url("assets/brand-mark.png"); image-fit: contain; }
+                Text { text: "Пока нет профилей"; font-family: "Inter"; font-size: 15px; font-weight: 600; color: Theme.ink; horizontal-alignment: center; }
+                Text { text: "Вставьте VLESS-ссылку или добавьте подписку — ShelbyThrone разберёт её на профили."; font-family: "Inter"; font-size: 11px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; max-width: 360px; }
+            }
+        }
+        if Data.view.profile-count > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 7px;
+                for p in Data.profiles : Rectangle {
+                    height: 64px;
+                    border-radius: 14px;
+                    background: p.active ? Theme.mint-soft : Theme.paper;
+                    border-width: 1px;
+                    border-color: p.active ? Theme.accent-2 : Theme.line;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 7px;
+                        spacing: 9px;
+                        cross-axis-alignment: center;
+                        if p.has-flag: Rectangle {
+                            width: 38px; height: 28px; border-radius: 6px; clip: true;
+                            background: Theme.paper; border-width: 1px; border-color: Theme.line-2;
+                            Image { width: 100%; height: 100%; source: p.flag; image-fit: fill; }
+                        }
+                        if !p.has-flag: Rectangle {
+                            width: 32px; height: 32px; border-radius: 10px;
+                            background: p.active ? Theme.pine : Theme.surface-2;
+                            Text { text: p.country != "" ? p.country : p.protocol; width: 100%; height: 100%; font-family: "JetBrains Mono"; font-size: p.country != "" ? 10px : 8px; font-weight: 700; color: p.active ? Theme.accent : Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        VerticalLayout {
+                            spacing: 2px; horizontal-stretch: 1;
+                            Text { text: p.name; font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink; wrap: no-wrap; overflow: elide; }
+                            Text { text: p.meta; font-family: "Inter"; font-size: 10px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+                        }
+                        if p.testing: Text { text: "проверяем…"; font-family: "Inter"; font-size: 10px; color: Theme.orange; }
+                        if !p.testing && p.latency != "": Text { text: p.latency; font-family: "JetBrains Mono"; font-size: 10.5px; color: p.latency == "нет ответа" ? Theme.danger : Theme.success; }
+                        Rectangle {
+                            width: 78px;
+                            height: 27px;
+                            border-radius: 8px;
+                            background: p.primary ? Theme.mint-soft : Theme.surface-2;
+                            border-width: 1px;
+                            border-color: p.primary ? Theme.accent-2 : Theme.line;
+                            Text {
+                                text: p.primary ? "Основной" : "Резервный";
+                                width: 100%;
+                                height: 100%;
+                                font-family: "Inter";
+                                font-size: 9.5px;
+                                font-weight: 600;
+                                color: p.primary ? Theme.accent-2 : Theme.muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Actions.act("profile-role", p.id); }
+                            }
+                        }
+                        AppButton { label: p.active ? "Активен" : "Выбрать"; kind: p.active ? "outline" : "secondary"; compact: true; enabled: !p.active; clicked => { Actions.act("pick-profile", p.id); } }
+                        IconButton { icon: @image-url("icons/activity.svg"); button-size: 30px; clicked => { Actions.act("test-profile", p.id); } }
+                        IconButton { icon: @image-url("icons/trash.svg"); button-size: 30px; tint: "danger"; clicked => { Actions.act("delete-profile", p.id); } }
+                    }
+                }
+                if Data.subscriptions.length > 0: Rectangle { height: 1px; background: Theme.line; }
+                if Data.subscriptions.length > 0: Text { text: "ПОДПИСКИ"; font-family: "Inter"; font-size: 9px; font-weight: 700; letter-spacing: 1.2px; color: Theme.accent-2; }
+                for s in Data.subscriptions : Rectangle {
+                    height: 72px; border-radius: 14px; background: Theme.paper; border-width: 1px; border-color: Theme.line;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 8px; spacing: 9px; cross-axis-alignment: center;
+                        Rectangle { width: 32px; height: 32px; border-radius: 10px; background: Theme.surface-2; Icon { width: 100%; height: 100%; icon-size: 16px; source: @image-url("icons/download.svg"); tint: Theme.blue; } }
+                        VerticalLayout {
+                            spacing: 2px; horizontal-stretch: 1;
+                            Text { text: s.name; font-family: "Inter"; font-size: 12px; font-weight: 600; color: Theme.ink; wrap: no-wrap; overflow: elide; }
+                            Text { text: s.url; font-family: "JetBrains Mono"; font-size: 9px; color: Theme.faint; wrap: no-wrap; overflow: elide; }
+                            Text { text: s.updated + " · " + s.count + (s.error != "" ? " · " + s.error : ""); font-family: "Inter"; font-size: 9.5px; color: s.error != "" ? Theme.danger : Theme.muted; wrap: no-wrap; overflow: elide; }
+                        }
+                        AppButton { label: s.busy ? "Обновляем…" : "Обновить"; icon: @image-url("icons/refresh.svg"); kind: "outline"; compact: true; enabled: !s.busy; clicked => { Actions.act("refresh-sub", s.id); } }
+                        IconButton { icon: @image-url("icons/trash.svg"); button-size: 30px; tint: "danger"; clicked => { Actions.act("delete-sub", s.id); } }
+                    }
+                }
+            }
+        }
+        HintText { text: "Задержка измеряется автоматически: для активного сервера — реальным HTTP-запросом через VPN, для остальных — прямым TCP-рукопожатием до сервера."; }
+    }
+}
+
+component ShareForm inherits Rectangle {
+    background: transparent;
+    property <string> link: "";
+    VerticalLayout {
+        spacing: 9px;
+        Text { text: "Вставьте ссылку VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC или WireGuard."; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        InputField {
+            text <=> root.link;
+            placeholder: "vless://… или hy2://…";
+            field-height: 92px;
+            multiline: true;
+            mono: true;
+            paste-button: true;
+            accepted(v) => { if v != "" { Actions.share(v); } }
+            vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            AppButton { label: "Добавить профиль"; icon: @image-url("icons/plus.svg"); kind: "primary"; enabled: root.link != ""; clicked => { Actions.share(root.link); } }
+        }
+        HintText { text: "Ссылка обрабатывается локально. Сервер, ключи и параметры никуда не отправляются."; }
+    }
+}
+
+component SubscribeForm inherits Rectangle {
+    background: transparent;
+    property <string> url: "";
+    property <string> listName: "";
+    VerticalLayout {
+        spacing: 9px;
+        Text { text: "Укажите URL подписки. Название можно не заполнять — оно определится автоматически."; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        InputField { text <=> root.url; placeholder: "https://example.com/sub?token=…"; mono: true; paste-button: true; }
+        InputField { text <=> root.listName; placeholder: "Название подписки (необязательно)"; }
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            AppButton { label: "Добавить подписку"; icon: @image-url("icons/download.svg"); kind: "primary"; enabled: root.url != ""; clicked => { Actions.subscribe(root.url, root.listName); } }
+        }
+        HintText { text: "Подписка загружается через сеть. Профили сохраняются локально; их можно обновить в любой момент."; }
+    }
+}
+
+component CreateListForm inherits Rectangle {
+    background: transparent;
+    property <string> listName: "";
+    property <string> entries: "";
+    VerticalLayout {
+        spacing: 8px;
+        Text { text: "Создайте собственный список. Укажите домены, IP-адреса или CIDR — по одному на строку."; font-family: "Inter"; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        InputField { text <=> root.listName; placeholder: "Название списка"; }
+        InputField {
+            text <=> root.entries;
+            placeholder: "example.com\nexample.org\n203.0.113.0/24";
+            field-height: 170px;
+            multiline: true;
+            mono: true;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            AppButton { label: "Создать список"; icon: @image-url("icons/plus.svg"); kind: "primary"; enabled: root.listName != "" && root.entries != ""; clicked => { Actions.create-list(root.listName, root.entries); } }
+        }
+    }
+}
+
+component TaskProcessRowView inherits Rectangle {
+    in property <ProcessRow> process-data;
+    height: 62px;
+    border-radius: 14px;
+    background: root.process-data.selected ? Theme.mint-soft : Theme.paper;
+    border-width: 1px;
+    border-color: root.process-data.selected ? Theme.accent-2 : Theme.line;
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 12px;
+        spacing: 11px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 22px; height: 22px; border-radius: 7px;
+            background: root.process-data.selected ? Theme.accent
+                : root.process-data.already-added ? Theme.success-soft : Theme.surface-2;
+            border-width: 1px;
+            border-color: root.process-data.selected ? Theme.accent
+                : root.process-data.already-added ? Theme.success : Theme.line-2;
+            if root.process-data.selected: Icon {
+                width: 100%; height: 100%; icon-size: 14px;
+                source: @image-url("icons/check.svg"); tint: Theme.accent-ink;
+            }
+            if root.process-data.already-added: Icon {
+                width: 100%; height: 100%; icon-size: 13px;
+                source: @image-url("icons/check.svg"); tint: Theme.success;
+            }
+        }
+        Rectangle {
+            width: 36px; height: 36px; border-radius: 11px;
+            background: root.process-data.selected ? Theme.accent : Theme.surface-2;
+            border-width: 1px;
+            border-color: root.process-data.selected ? Theme.accent-border : Theme.line;
+            Text {
+                text: root.process-data.initial;
+                width: 100%; height: 100%;
+                font-family: "Inter"; font-size: 15px; font-weight: 700;
+                color: root.process-data.selected ? Theme.accent-ink : Theme.ink-2;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.process-data.title != "" ? root.process-data.title : root.process-data.name;
+                font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink;
+                wrap: no-wrap; overflow: elide;
+            }
+            Text {
+                text: root.process-data.title != "" ? root.process-data.name + " · " + root.process-data.path : root.process-data.path;
+                font-family: "JetBrains Mono"; font-size: 9px; color: Theme.muted;
+                wrap: no-wrap; overflow: elide;
+            }
+        }
+        if root.process-data.instances != "": Text {
+            text: root.process-data.instances;
+            font-family: "Inter"; font-size: 9.5px; color: Theme.faint;
+            vertical-alignment: center;
+        }
+        if root.process-data.already-added: StatusBadge {
+            label: "Уже в правилах";
+            tone: "ok";
+            dot: false;
+        }
+    }
+    TouchArea {
+        enabled: !root.process-data.already-added && !Data.view.processes-adding;
+        mouse-cursor: pointer;
+        clicked => { Actions.act("process-toggle", root.process-data.name); }
+    }
+}
+
+component TaskManagerDialogContent inherits Rectangle {
+    background: transparent;
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            cross-axis-alignment: center;
+            Rectangle {
+                width: 38px; height: 38px; border-radius: 12px;
+                background: Theme.mint-soft; border-width: 1px; border-color: Theme.line;
+                Icon { width: 100%; height: 100%; icon-size: 19px; source: @image-url("icons/monitor.svg"); tint: Theme.accent; }
+            }
+            VerticalLayout {
+                spacing: 2px; horizontal-stretch: 1;
+                Text { text: "Выберите уже запущенные программы"; font-family: "Inter"; font-size: 13px; font-weight: 600; color: Theme.ink; }
+                Text { text: "Ничего не нужно искать и вводить вручную. Отметьте нужные приложения и нажмите «Добавить выбранные»."; font-family: "Inter"; font-size: 10.5px; color: Theme.muted; wrap: word-wrap; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; cross-axis-alignment: center;
+            Text { text: "Запущенные программы: " + Data.view.process-count; font-family: "JetBrains Mono"; font-size: 9.5px; color: Theme.muted; horizontal-stretch: 1; }
+            AppButton {
+                label: Data.view.processes-busy ? "Обновляем…" : "Обновить список";
+                icon: @image-url("icons/refresh.svg");
+                kind: "outline";
+                compact: true;
+                enabled: !Data.view.processes-busy && !Data.view.processes-adding;
+                clicked => { Actions.act("processes-refresh", ""); }
+            }
+        }
+        if Data.view.processes-busy && Data.processes.length == 0: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                alignment: center; cross-axis-alignment: center; spacing: 6px;
+                Text { text: "Собираем список запущенных программ…"; font-family: "Inter"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; }
+                Text { text: "Это обычно занимает меньше секунды."; font-family: "Inter"; font-size: 10px; color: Theme.faint; horizontal-alignment: center; }
+            }
+        }
+        if Data.view.process-error != "": Rectangle {
+            border-radius: 14px;
+            background: Theme.danger-soft;
+            border-width: 1px;
+            border-color: Theme.danger-line;
+            HorizontalLayout {
+                padding: 12px;
+                Text { text: Data.view.process-error; font-family: "Inter"; font-size: 11px; color: Theme.danger; wrap: word-wrap; }
+            }
+        }
+        if !Data.view.processes-busy && Data.view.process-error == "" && Data.processes.length == 0: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                alignment: center; cross-axis-alignment: center; spacing: 6px;
+                Text { text: "Запущенные программы не найдены"; font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink; horizontal-alignment: center; }
+                Text { text: "Нажмите «Обновить список» или выберите .exe вручную в разделе «Приложения»."; font-family: "Inter"; font-size: 10.5px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+            }
+        }
+        if Data.processes.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 7px;
+                for p in Data.processes : TaskProcessRowView { process-data: p; }
+                Rectangle { height: 4px; background: transparent; }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text {
+                text: Data.view.process-selected > 0
+                    ? "Выбрано: " + Data.view.process-selected
+                    : "Отметьте одну или несколько программ";
+                font-family: "Inter"; font-size: 11px;
+                color: Data.view.process-selected > 0 ? Theme.accent-2 : Theme.muted;
+                horizontal-stretch: 1;
+            }
+            AppButton { label: "Отмена"; kind: "outline"; compact: true; enabled: !Data.view.processes-adding; clicked => { Actions.act("dialog", ""); } }
+            AppButton {
+                label: Data.view.processes-adding ? "Добавляем…"
+                    : Data.view.process-selected > 0 ? "Добавить выбранные (" + Data.view.process-selected + ")"
+                    : "Добавить выбранные";
+                icon: @image-url("icons/plus.svg");
+                kind: "primary";
+                compact: true;
+                enabled: Data.view.process-selected > 0 && !Data.view.processes-busy && !Data.view.processes-adding;
+                clicked => { Actions.act("processes-add", ""); }
+            }
+        }
+    }
+}
+
+component ToastView inherits Rectangle {
+    in property <ToastRow> toast-data;
+    width: 340px;
+    height: 66px;
+    border-radius: 15px;
+    background: Theme.surface-2;
+    border-width: 1px;
+    border-color: root.toast-data.tone == "error" ? Theme.danger-line : root.toast-data.tone == "warn" ? Theme.warning-line : Theme.line-2;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 10px;
+    drop-shadow-color: #00000088;
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 6px; height: 30px; border-radius: 3px;
+            background: root.toast-data.tone == "error" ? Theme.danger : root.toast-data.tone == "warn" ? Theme.orange : Theme.accent;
+        }
+        VerticalLayout {
+            spacing: 2px; horizontal-stretch: 1;
+            Text { text: root.toast-data.title; font-family: "Inter"; font-size: 11.5px; font-weight: 600; color: Theme.ink; wrap: no-wrap; overflow: elide; }
+            Text { text: root.toast-data.message; font-family: "Inter"; font-size: 10px; color: Theme.muted; wrap: no-wrap; overflow: elide; }
+        }
+        TouchArea {
+            width: 22px; height: 22px;
+            clicked => { Actions.act("dismiss-toast", root.toast-data.id); }
+            Icon { width: 100%; height: 100%; source: @image-url("icons/x.svg"); icon-size: 13px; tint: Theme.faint; }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "ShelbyThrone";
+    icon: @image-url("assets/icon.png");
+    no-frame: true;
+    width: 1400px;
+    height: 820px;
+    background: @linear-gradient(152deg, Theme.hero-start 0%, Theme.hero-mid 46%, Theme.bg 100%);
+
+    VerticalLayout {
+        TopBar { }
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+            if Data.view.page == "home": HomePage { width: 100%; height: 100%; }
+            if Data.view.page == "rules" || Data.view.page == "apps": RulesPage { width: 100%; height: 100%; }
+            if Data.view.page == "diagnostics" || Data.view.page == "doctor": DiagnosticsPage { width: 100%; height: 100%; }
+            if Data.view.page == "settings" || Data.view.page == "updates": SettingsPage { width: 100%; height: 100%; }
+        }
+    }
+
+    // --------------------------------------------------------------- Меню окна
+    if Data.view.dialog == "menu": MenuOverlay { x: 0px; y: 0px; }
+
+    // --------------------------------------------------------------- Профили
+    if Data.view.dialog == "profiles": DialogShell {
+        title: "Профили";
+        subtitle: "Выберите активный сервер или добавьте новый";
+        box-width: 760px;
+        box-height: 600px;
+        dismissed => { Actions.act("dialog", ""); }
+        ProfileDialogContent { vertical-stretch: 1; }
+    }
+
+    if Data.view.dialog == "share": DialogShell {
+        title: "Добавить по ссылке";
+        subtitle: "Ссылка или несколько ссылок — по одной на строку";
+        box-width: 640px;
+        box-height: 380px;
+        dismissed => { Actions.act("dialog", ""); }
+        ShareForm { vertical-stretch: 1; }
+    }
+
+    if Data.view.dialog == "subscription": DialogShell {
+        title: "Добавить подписку";
+        subtitle: "Загрузим и разберём профили автоматически";
+        box-width: 620px;
+        box-height: 350px;
+        dismissed => { Actions.act("dialog", ""); }
+        SubscribeForm { vertical-stretch: 1; }
+    }
+
+    if Data.view.dialog == "create-list": DialogShell {
+        title: "Свой список";
+        subtitle: "Личный набор доменов, IP и подсетей";
+        box-width: 650px;
+        box-height: 500px;
+        dismissed => { Actions.act("dialog", ""); }
+        CreateListForm { vertical-stretch: 1; }
+    }
+
+    // --------------------------------------------------------------- Журнал
+    if Data.view.dialog == "logs": DialogShell {
+        title: "Журнал приложения";
+        subtitle: "Последние записи ShelbyThrone и ядер";
+        box-width: 1000px;
+        box-height: 700px;
+        dismissed => { Actions.act("dialog", ""); }
+        HorizontalLayout {
+            spacing: 9px;
+            cross-axis-alignment: center;
+            Text { text: "Лог обновляется при открытии"; font-family: "Inter"; font-size: 10px; color: Theme.faint; horizontal-stretch: 1; }
+            AppButton { label: "Обновить"; icon: @image-url("icons/refresh.svg"); kind: "outline"; compact: true; clicked => { Actions.act("reload-logs", ""); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: Theme.paper;
+            border-width: 1px;
+            border-color: Theme.line;
+            ScrollView {
+                Text {
+                    x: 13px;
+                    y: 11px;
+                    width: parent.width - 26px;
+                    text: Data.view.logs-text;
+                    font-family: "JetBrains Mono";
+                    font-size: 10px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- Диспетчер задач
+    if Data.view.dialog == "task-manager": DialogShell {
+        title: "Диспетчер задач";
+        subtitle: "Программы, которые уже работают на этом компьютере";
+        box-width: 780px;
+        box-height: 660px;
+        dismissed => { if !Data.view.processes-adding { Actions.act("dialog", ""); } }
+        TaskManagerDialogContent { vertical-stretch: 1; }
+    }
+
+    // --------------------------------------------------------------- Тост(ы)
+    for t[idx] in Data.toasts : ToastView {
+        x: parent.width - 360px;
+        y: parent.height - 80px - (Data.toasts.length - 1 - idx) * 72px;
+        toast-data: t;
+    }
+}

@@ -120,12 +120,11 @@ fn main() {
     s.clash_port = CLASH_PORT;
     s.system_proxy = false;
     s.tun_enabled = false;
-    s.scanner_enabled = false;
     s.launch_at_login = false;
     util::write_json(&data_dir.join("settings.json"), &s).expect("settings.json");
     println!(
-        "settings.json: mixedPort={} clashPort={} systemProxy={} tunEnabled={} scannerEnabled={} launchAtLogin={}",
-        s.mixed_port, s.clash_port, s.system_proxy, s.tun_enabled, s.scanner_enabled, s.launch_at_login
+        "settings.json: mixedPort={} clashPort={} systemProxy={} tunEnabled={} launchAtLogin={}",
+        s.mixed_port, s.clash_port, s.system_proxy, s.tun_enabled, s.launch_at_login
     );
 
     // Локальный Xray XHTTP-сервер (копия вне resources\cores — не путается с нашими ядрами).

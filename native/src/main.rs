@@ -1,54 +1,61 @@
-//! ShelbyThrone — нативный клиент на eframe/egui 0.38 (без WebView и JavaScript).
+//! ShelbyThrone — нативный VPN-клиент для Windows на Rust + Slint.
+//! Интерфейс — декларативный ui/main.slint («Станция», тёмная тема), без WebView и JavaScript.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
+mod slint_app;
+mod flags;
 mod tray;
-mod ui;
 
-use std::sync::Arc;
-
-use eframe::egui;
-
-/// Аргументы запуска. `--theme` и `--page` — только для QA/скриншотов, на обычную работу не влияют.
-#[derive(Clone, Debug, Default)]
-pub struct LaunchOptions {
-    pub minimized: bool,
-    pub qa_theme: Option<bool>,
-    pub qa_page: Option<&'static str>,
-    /// Служебный флаг: после перезапуска от администратора сразу подключиться.
-    pub connect_on_start: bool,
-}
+use slint_app::LaunchOptions;
 
 fn parse_args() -> LaunchOptions {
-    let mut opts = LaunchOptions::default();
+    let mut opts = LaunchOptions {
+        minimized: false,
+        connect_on_start: false,
+        page: None,
+        tab: None,
+        dialog: None,
+        skip_discord_bootstrap: false,
+        skip_update_check: false,
+        elevate_for_tun: false,
+        wait_for_pid: None,
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--minimized" => opts.minimized = true,
             "--connect" => opts.connect_on_start = true,
-            "--theme" => {
+            "--page" => {
                 if let Some(v) = args.get(i + 1) {
-                    opts.qa_theme = match v.to_lowercase().as_str() {
-                        "dark" => Some(true),
-                        "light" => Some(false),
-                        _ => None,
-                    };
+                    opts.page = Some(v.to_lowercase());
                     i += 1;
                 }
             }
-            "--page" => {
+            "--tab" => {
                 if let Some(v) = args.get(i + 1) {
-                    let l = v.to_lowercase();
-                    opts.qa_page = match l.as_str() {
-                        "home" => Some("home"),
-                        "rules" => Some("rules"),
-                        "apps" => Some("apps"),
-                        "scanner" => Some("scanner"),
-                        "doctor" => Some("doctor"),
-                        "settings" => Some("settings"),
-                        _ => None,
-                    };
+                    opts.tab = Some(v.to_lowercase());
+                    i += 1;
+                }
+            }
+            "--dialog" => {
+                if let Some(v) = args.get(i + 1) {
+                    opts.dialog = Some(v.to_lowercase());
+                    i += 1;
+                }
+            }
+            "--no-discord-bootstrap" => opts.skip_discord_bootstrap = true,
+            "--no-update-check" => opts.skip_update_check = true,
+            "--elevate-tun" => opts.elevate_for_tun = true,
+            "--wait-pid" => {
+                if let Some(v) = args.get(i + 1).and_then(|s| s.parse().ok()) {
+                    opts.wait_for_pid = Some(v);
+                    i += 1;
+                }
+            }
+            "--theme" => {
+                // Совместимость со старыми QA-скриптами: «Станция» всегда тёмная.
+                if args.get(i + 1).is_some() {
                     i += 1;
                 }
             }
@@ -57,13 +64,6 @@ fn parse_args() -> LaunchOptions {
         i += 1;
     }
     opts
-}
-
-fn load_window_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../assets/branding/icon-256.png");
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let (width, height) = (img.width(), img.height());
-    Some(egui::IconData { rgba: img.into_raw(), width, height })
 }
 
 fn show_fatal(message: &str) {
@@ -76,8 +76,19 @@ fn show_fatal(message: &str) {
 }
 
 fn main() {
-    // Тихий режим автозапуска: при входе в Windows поднять только фоновый SOCKS
-    // помощник Discord. Не запускаем GUI, не трогаем системный прокси и VPN.
+    // Отложенное обновление: этот же exe, запущенный из data/updates, ждёт
+    // выхода основного окна, заменяет exe и resources и запускает новую версию.
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("--apply-update") {
+        if let Err(e) = shelbythrone_lib::updates::run_update_helper(&raw_args) {
+            let data = shelbythrone_lib::paths::resolve_data_dir();
+            let log = data.join("updates").join("update-error.log");
+            let _ = std::fs::create_dir_all(log.parent().unwrap_or(&data));
+            let _ = std::fs::write(&log, format!("{e}\n"));
+        }
+        return;
+    }
+    // Тихий режим автозапуска: поднять только фоновый SOCKS-помощник Discord.
     if std::env::args().any(|a| a == "--discord-helper") {
         let data = shelbythrone_lib::paths::resolve_data_dir();
         let resources = shelbythrone_lib::paths::resolve_resources_dir();
@@ -87,7 +98,13 @@ fn main() {
         }
         return;
     }
+
     let opts = parse_args();
+    // После UAC-перезапуска сначала дожидаемся выхода старого экземпляра:
+    // он останавливает ядро и возвращает системный прокси.
+    if let Some(pid) = opts.wait_for_pid {
+        shelbythrone_lib::win::wait_for_process_exit(pid, std::time::Duration::from_secs(15));
+    }
     let state = match shelbythrone_lib::state::AppState::bootstrap() {
         Ok(s) => s,
         Err(e) => {
@@ -95,31 +112,8 @@ fn main() {
             return;
         }
     };
-    let start_hidden = opts.minimized || state.current_settings().start_minimized;
 
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("ShelbyThrone")
-        .with_inner_size([1180.0, 760.0])
-        .with_min_inner_size([980.0, 680.0])
-        .with_app_id("ShelbyThrone")
-        .with_visible(!start_hidden);
-    if let Some(icon) = load_window_icon() {
-        viewport = viewport.with_icon(Arc::new(icon));
-    }
-
-    let native_options = eframe::NativeOptions {
-        viewport,
-        centered: true,
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
-
-    let state_for_app = state.clone();
-    let result = eframe::run_native(
-        "ShelbyThrone",
-        native_options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, state_for_app, opts, start_hidden)))),
-    );
+    let result = slint_app::run(state.clone(), &opts);
     // Страховочная остановка ядра и восстановление прокси после выхода.
     state.shutdown();
     if let Err(e) = result {

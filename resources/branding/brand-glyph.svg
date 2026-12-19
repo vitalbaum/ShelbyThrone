@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <title>ShelbyThrone route glyph</title>
+  <desc>A monochrome S-shaped route ribbon. The application tints this glyph with the active theme accent.</desc>
+  <path d="M355 157 C345 108 305 84 252 84 C186 84 137 122 137 176 C137 231 180 259 251 272 C320 285 375 302 375 354 C375 411 321 444 252 444 C192 444 148 414 132 375"
+        fill="none" stroke="#ffffff" stroke-width="72" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

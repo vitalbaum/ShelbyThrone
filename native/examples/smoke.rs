@@ -42,7 +42,6 @@ fn main() {
     s.mixed_port = 21808;
     s.clash_port = 21809;
     s.tun_enabled = false;
-    s.scanner_enabled = false;
     s.launch_at_login = false;
     util::write_json(&data.join("settings.json"), &s).expect("settings.json");
 

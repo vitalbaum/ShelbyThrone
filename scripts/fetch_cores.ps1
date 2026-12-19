@@ -6,7 +6,7 @@
 .DESCRIPTION
     Идемпотентно: уже существующие файлы нужной версии не перекачиваются.
     Источники (GitHub Releases):
-      sing-box 1.14.9  https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip
+    sing-box 1.14.10 https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-amd64.zip
       Xray     26.11.9 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip
     wintun.dll и лицензии берутся из архива Xray (LICENSE-Wintun), libcronet.dll — из архива sing-box.
     Архивы кэшируются в .cache\downloads.
@@ -31,7 +31,7 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$SingBoxVersion = '1.14.9'
+$SingBoxVersion = '1.14.10'
 $XrayVersion = '26.11.9'
 $SingBoxUrl = "https://github.com/SagerNet/sing-box/releases/download/v$SingBoxVersion/sing-box-$SingBoxVersion-windows-amd64.zip"
 $XrayUrl = "https://github.com/XTLS/Xray-core/releases/download/v$XrayVersion/Xray-windows-64.zip"

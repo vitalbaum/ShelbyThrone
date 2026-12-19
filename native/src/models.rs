@@ -15,8 +15,8 @@ pub const DEFAULT_RULESET: &str = "steam-workshop";
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
-    System,
     Dark,
+    System,
     Light,
 }
 
@@ -61,25 +61,6 @@ impl CorePhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum ScannerSensitivity {
-    Low,
-    #[default]
-    Normal,
-    High,
-}
-
-impl ScannerSensitivity {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ScannerSensitivity::Low => "low",
-            ScannerSensitivity::Normal => "normal",
-            ScannerSensitivity::High => "high",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
 pub enum DnsMode {
     #[default]
     System,
@@ -113,9 +94,9 @@ impl LogLevel {
 #[serde(rename_all = "lowercase")]
 pub enum TunStack {
     #[default]
+    Gvisor,
     Mixed,
     System,
-    Gvisor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -180,15 +161,6 @@ pub enum AppRuleSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ScannerSource {
-    Connections,
-    CoreLog,
-    Probe,
-    OsSocket,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DoctorStepStatus {
     Ok,
@@ -216,6 +188,9 @@ pub enum DoctorVerdict {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: ThemeMode,
+    /// Выбранная тема интерфейса: black, polar, ember, forest, violet или paper.
+    #[serde(default = "default_appearance")]
+    pub appearance: String,
     pub mode: RouteMode,
     pub mixed_port: u16,
     pub clash_port: u16,
@@ -231,20 +206,27 @@ pub struct Settings {
     pub auto_connect: bool,
     /// Автоматически переключаться на другой сервер, если текущий потерял соединение.
     pub auto_switch: bool,
-    /// Встроенный помощник Discord: голос/RTC через локальный SOCKS без TUN.
+    /// Дополнительный локальный SOCKS-шлюз Discord (нужен droute для голоса и медиа).
     pub discord_helper: bool,
-    pub scanner_enabled: bool,
-    pub scanner_sensitivity: ScannerSensitivity,
-    pub scanner_error_threshold: u32,
-    pub scanner_auto_add: bool,
+    /// Какую ветку Discord подключает droute: обычный Electron или Phoenix/Sunbird.
+    #[serde(default)]
+    pub discord_branch: DiscordBranch,
+    /// Версия схемы настроек. Нужна для безопасных миграций уже сохранённых значений.
+    #[serde(default)]
+    pub config_version: u32,
     pub tun_fallback: bool,
     pub log_level: LogLevel,
+}
+
+fn default_appearance() -> String {
+    "polar".to_string()
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::System,
+            theme: ThemeMode::Dark,
+            appearance: default_appearance(),
             mode: RouteMode::Selected,
             mixed_port: DEFAULT_MIXED_PORT,
             clash_port: DEFAULT_CLASH_PORT,
@@ -252,7 +234,10 @@ impl Default for Settings {
             dns_server: "1.1.1.1".to_string(),
             mtu: 1400,
             tun_enabled: false,
-            tun_stack: TunStack::Mixed,
+            // gVisor обрабатывает пакеты в пространстве пользователя и не зависит
+            // от системного TCP-стека. На Windows это заметно надёжнее для TUN
+            // «весь трафик», особенно рядом с VPN-клиентами и фильтрами сети.
+            tun_stack: TunStack::Gvisor,
             system_proxy: true,
             allow_lan: false,
             launch_at_login: false,
@@ -260,12 +245,38 @@ impl Default for Settings {
             auto_connect: false,
             auto_switch: true,
             discord_helper: true,
-            scanner_enabled: false,
-            scanner_sensitivity: ScannerSensitivity::Normal,
-            scanner_error_threshold: 3,
-            scanner_auto_add: true,
+            discord_branch: DiscordBranch::Electron,
+            config_version: 2,
             tun_fallback: true,
             log_level: LogLevel::Info,
+        }
+    }
+}
+
+/// Ветка Discord, для которой устанавливается droute.
+///
+/// droute 2.3.x поддерживает Electron (Stable/PTB/Canary), droute 3.x —
+/// только Discord Phoenix. Это разные бинарники и разные способы установки,
+/// поэтому выбор хранится явно и никогда не определяется угадыванием.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordBranch {
+    #[default]
+    Electron,
+    Phoenix,
+}
+
+impl DiscordBranch {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiscordBranch::Electron => "electron",
+            DiscordBranch::Phoenix => "phoenix",
+        }
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            DiscordBranch::Electron => "Electron",
+            DiscordBranch::Phoenix => "Phoenix",
         }
     }
 }
@@ -294,12 +305,6 @@ impl Settings {
             return Err(format!(
                 "Некорректный MTU: {}. Допустимый диапазон — 576–9000.",
                 self.mtu
-            ));
-        }
-        if !(1..=10).contains(&self.scanner_error_threshold) {
-            return Err(format!(
-                "Порог сканера должен быть от 1 до 10 (сейчас {}).",
-                self.scanner_error_threshold
             ));
         }
         let dns = self.dns_server.trim();
@@ -354,6 +359,15 @@ pub struct Profile {
     pub exit_country_code: Option<String>,
     #[serde(default)]
     pub exit_city: Option<String>,
+    /// Основной сервер (true) или резервный (false). Основные имеют приоритет
+    /// при автопереключении; на оборвавшийся основной приложение возвращается,
+    /// когда его порт снова начинает отвечать.
+    #[serde(default = "default_profile_primary")]
+    pub primary: bool,
+}
+
+fn default_profile_primary() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,7 +382,7 @@ pub struct Subscription {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreInfo {
     pub name: String,
@@ -435,38 +449,6 @@ pub struct AppRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScannerHit {
-    pub id: String,
-    pub target: String,
-    pub kind: String,
-    pub reason: String,
-    pub source: ScannerSource,
-    pub score: u32,
-    pub first_seen_at: u64,
-    pub last_seen_at: u64,
-    pub occurrences: u32,
-    pub auto_added: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScannerState {
-    pub enabled: bool,
-    pub watching: bool,
-    pub sensitivity: ScannerSensitivity,
-    pub error_threshold: u32,
-    pub auto_add: bool,
-    pub last_scan_at: Option<u64>,
-    pub hits: Vec<ScannerHit>,
-    pub auto_proxy_count: u32,
-    pub scanned_connections: u64,
-    pub flagged_count: u32,
-    pub auto_added_count: u32,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DoctorStep {
     pub id: String,
     pub title: String,
@@ -513,7 +495,6 @@ pub struct AppSnapshot {
     pub rule_sets: Vec<RuleSetInfo>,
     pub domain_rules: Vec<DomainRule>,
     pub app_rules: Vec<AppRule>,
-    pub scanner: ScannerState,
     pub doctor: Option<DoctorReport>,
 }
 
@@ -522,6 +503,10 @@ pub struct AppSnapshot {
 pub struct CoresInfo {
     pub sing_box: CoreInfo,
     pub xray: CoreInfo,
+    #[serde(default)]
+    pub droute_electron: CoreInfo,
+    #[serde(default)]
+    pub droute_phoenix: CoreInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -875,6 +860,7 @@ impl ProfileInternal {
                 exit_country: None,
                 exit_country_code: None,
                 exit_city: None,
+                primary: true,
             },
             config,
         }
@@ -907,14 +893,6 @@ pub struct RegistryEntry {
     pub default_enabled: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ScannerPersist {
-    pub hits: Vec<ScannerHit>,
-    pub last_scan_at: Option<u64>,
-    pub scanned_connections: u64,
-}
-
 /// Содержимое data/state.json.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -924,7 +902,6 @@ pub struct PersistedState {
     pub enabled_rule_sets: Option<Vec<String>>,
     pub domain_rules: Vec<DomainRule>,
     pub app_rules: Vec<AppRule>,
-    pub scanner: ScannerPersist,
     pub doctor: Option<DoctorReport>,
 }
 

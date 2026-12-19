@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 170" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#ffffff" stroke-opacity=".08" stroke-width="1">
+    <path d="M0 30H680"/><path d="M0 70H680"/><path d="M0 110H680"/><path d="M0 150H680"/>
+  </g>
+  <g stroke="#ffffff" stroke-opacity=".18" stroke-width="1" stroke-dasharray="2 8">
+    <path d="M136 0V170"/><path d="M272 0V170"/><path d="M408 0V170"/><path d="M544 0V170"/>
+  </g>
+  <path d="M0 128 C28 126 43 108 68 112 S106 126 130 107 S168 78 194 92 S234 120 262 101 S303 59 332 74 S373 110 403 86 S440 49 470 62 S508 88 536 54 S575 41 602 36 S648 29 680 23 L680 170 L0 170 Z" fill="url(#fill)"/>
+  <path d="M0 128 C28 126 43 108 68 112 S106 126 130 107 S168 78 194 92 S234 120 262 101 S303 59 332 74 S373 110 403 86 S440 49 470 62 S508 88 536 54 S575 41 602 36 S648 29 680 23" fill="none" stroke="#ffffff" stroke-width="2.7" stroke-linecap="round"/>
+  <path d="M0 145 C42 147 58 139 84 142 S132 148 160 139 S210 130 242 136 S290 141 322 132 S370 115 400 123 S446 137 478 126 S525 115 554 121 S600 120 628 110 S660 106 680 101" fill="none" stroke="#ffffff" stroke-opacity=".58" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="672" cy="25" r="5" fill="none" stroke="#ffffff" stroke-width="2.5"/>
+</svg>
+

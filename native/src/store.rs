@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
-    PersistedState, ProfileInternal, RegistryEntry, RouteMode, RuleSetInfo, Settings, Subscription,
+    PersistedState, ProfileInternal, RegistryEntry, RouteMode, RuleSetInfo, Settings, Subscription, TunStack,
     DEFAULT_CLASH_PORT, DEFAULT_MIXED_PORT, DEFAULT_RULESET,
 };
 use crate::util;
@@ -56,18 +56,30 @@ impl Default for SubscriptionsFile {
 
 pub fn sanitize_settings(s: &mut Settings) -> bool {
     let mut changed = false;
-    // Режим «Всё напрямую» и автосканер убраны из интерфейса: старые настройки
+    let appearance = s.appearance.trim().to_ascii_lowercase();
+    let appearance = match appearance.as_str() {
+        "black" | "polar" | "ember" | "forest" | "violet" | "paper" => appearance,
+        _ => "polar".to_string(),
+    };
+    if s.appearance != appearance {
+        s.appearance = appearance;
+        changed = true;
+    }
+    // 1.0.0 сохраняла mixed как стандартный стек TUN. На части Windows-систем
+    // mixed ломает весь исходящий трафик (особенно при включённом «весь трафик»).
+    // Один раз переносим старую настройку на gVisor; явный выбор пользователя
+    // после этой миграции больше не перезаписываем.
+    if s.config_version < 2 {
+        if s.tun_enabled && s.tun_stack == TunStack::Mixed {
+            s.tun_stack = TunStack::Gvisor;
+        }
+        s.config_version = 2;
+        changed = true;
+    }
+    // Режим «Всё напрямую» убран из интерфейса: старые настройки
     // переводим в понятное безопасное состояние.
     if s.mode == RouteMode::Direct {
         s.mode = RouteMode::Selected;
-        changed = true;
-    }
-    if s.scanner_enabled {
-        s.scanner_enabled = false;
-        changed = true;
-    }
-    if s.scanner_auto_add {
-        s.scanner_auto_add = false;
         changed = true;
     }
     if !(1024..=65535).contains(&s.mixed_port) {
@@ -88,10 +100,6 @@ pub fn sanitize_settings(s: &mut Settings) -> bool {
     }
     if !(576..=9000).contains(&s.mtu) {
         s.mtu = 1400;
-        changed = true;
-    }
-    if !(1..=10).contains(&s.scanner_error_threshold) {
-        s.scanner_error_threshold = 3;
         changed = true;
     }
     let dns = s.dns_server.trim().to_string();
@@ -396,4 +404,51 @@ pub fn list_rule_sets(
         push_entry(&entry, &data_rules_dir, category);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn old_settings() -> Settings {
+        Settings {
+            tun_enabled: true,
+            tun_stack: TunStack::Mixed,
+            config_version: 1,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn old_mixed_tun_is_migrated_to_gvisor_once() {
+        let mut s = old_settings();
+        assert!(sanitize_settings(&mut s));
+        assert_eq!(s.tun_stack, TunStack::Gvisor);
+        assert_eq!(s.config_version, 2);
+        // Повторная загрузка не должна менять выбор пользователя.
+        s.tun_stack = TunStack::Mixed;
+        assert!(!sanitize_settings(&mut s));
+        assert_eq!(s.tun_stack, TunStack::Mixed, "после миграции Mixed остаётся выбором пользователя");
+    }
+
+    #[test]
+    fn default_tun_stack_is_gvisor() {
+        let s = Settings::default();
+        assert_eq!(s.tun_stack, TunStack::Gvisor);
+        assert_eq!(s.config_version, 2);
+        assert_eq!(s.discord_branch, crate::models::DiscordBranch::Electron);
+    }
+
+    #[test]
+    fn appearance_theme_is_validated() {
+        let mut s = Settings::default();
+        for theme in ["black", "polar", "ember", "forest", "violet", "paper"] {
+            s.appearance = theme.to_string();
+            assert!(!sanitize_settings(&mut s));
+            assert_eq!(s.appearance, theme);
+        }
+        s.appearance = "neon".to_string();
+        assert!(sanitize_settings(&mut s));
+        assert_eq!(s.appearance, "polar");
+    }
 }

@@ -18,22 +18,92 @@ pub struct OwnedProcess {
     pub path: String,
 }
 
+/// Запущенная программа для «Диспетчера задач» в разделе «Правила → Приложения».
+/// Одна строка на имя exe: несколько копий одного приложения объединяются.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProcess {
+    pub name: String,
+    pub path: String,
+    /// Заголовок видимого окна (если оно есть) — помогает узнать программу без пути.
+    pub title: String,
+    pub instances: u32,
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::{OwnedProcess, TcpConn};
+    use super::{OwnedProcess, RunningProcess, TcpConn};
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::NetworkManagement::IpHelper::GetExtendedTcpTable;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_TERMINATE,
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
+    };
+
+    #[repr(C)]
+    struct FixedFileInfoHead {
+        signature: u32,
+        struct_version: u32,
+        file_version_ms: u32,
+        file_version_ls: u32,
+    }
+
+    /// Версия из PE-ресурса VERSIONINFO в виде `major.minor.build.revision`.
+    /// Нужна droute для каталогов `phoenix-<версия>`: у Sunbird такой каталог
+    /// может называться просто `app`, и мы подбираем настоящее имя версии.
+    pub fn file_version(path: &Path) -> Option<String> {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let mut handle = 0u32;
+            let size = GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle);
+            if size == 0 {
+                return None;
+            }
+            let mut data = vec![0u8; size as usize];
+            if GetFileVersionInfoW(wide.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+                return None;
+            }
+            let root: Vec<u16> = "\\".encode_utf16().chain(std::iter::once(0)).collect();
+            let mut ptr: *mut c_void = std::ptr::null_mut();
+            let mut len = 0u32;
+            if VerQueryValueW(data.as_ptr().cast(), root.as_ptr(), &mut ptr, &mut len) == 0
+                || ptr.is_null()
+                || len < size_of::<FixedFileInfoHead>() as u32
+            {
+                return None;
+            }
+            let info = std::ptr::read_unaligned(ptr.cast::<FixedFileInfoHead>());
+            if info.signature != 0xFEEF_04BD {
+                return None;
+            }
+            Some(format!(
+                "{}.{}.{}.{}",
+                (info.file_version_ms >> 16) & 0xffff,
+                info.file_version_ms & 0xffff,
+                (info.file_version_ls >> 16) & 0xffff,
+                info.file_version_ls & 0xffff
+            ))
+        }
+    }
 
     fn from_wide(buf: &[u16]) -> String {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -99,30 +169,125 @@ mod imp {
         out
     }
 
-    /// Уникальные запущенные процессы с полным путём к .exe (для «диспетчера задач»).
-    pub fn running_processes() -> Vec<(String, Option<String>)> {
-        let mut out: Vec<(String, Option<String>)> = Vec::new();
-        for (pid, name) in snapshot_processes() {
-            let Some(path) = process_path(pid) else {
+    unsafe extern "system" fn enum_window_title(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        lparam: windows_sys::Win32::Foundation::LPARAM,
+    ) -> windows_sys::Win32::Foundation::BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return 1;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let written = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if written <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&buf[..written as usize])
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return 1;
+        }
+        let titles = &mut *(lparam as *mut HashMap<u32, String>);
+        // У процесса может быть несколько видимых окон. Для карточки выбираем
+        // самое информативное название, а не первый попавшийся служебный диалог.
+        if titles.get(&pid).map_or(true, |old| title.chars().count() > old.chars().count()) {
+            titles.insert(pid, title);
+        }
+        1
+    }
+
+    fn visible_window_titles() -> HashMap<u32, String> {
+        let mut titles: HashMap<u32, String> = HashMap::new();
+        unsafe {
+            EnumWindows(
+                Some(enum_window_title),
+                &mut titles as *mut HashMap<u32, String> as isize,
+            );
+        }
+        titles
+    }
+
+    fn collect_running_processes<F>(
+        snapshot: Vec<(u32, String)>,
+        titles: &HashMap<u32, String>,
+        mut path_of: F,
+    ) -> Vec<RunningProcess>
+    where
+        F: FnMut(u32) -> Option<String>,
+    {
+        let mut grouped: HashMap<String, RunningProcess> = HashMap::new();
+        for (pid, name) in snapshot {
+            let lower = name.to_ascii_lowercase();
+            // Собственные ядра и помощники не должны попадать в пользовательский
+            // список приложений: их маршрут задаёт сам ShelbyThrone.
+            if matches!(
+                lower.as_str(),
+                "shelbythrone.exe"
+                    | "shelbythrone-updater.exe"
+                    | "discord-helper.exe"
+                    | "sing-box.exe"
+                    | "xray.exe"
+                    | "droute.exe"
+                    | "system"
+                    | "idle"
+                    | "registry"
+                    | "memcompression"
+                    | "secure system"
+            ) {
+                continue;
+            }
+            let Some(path) = path_of(pid) else {
                 continue;
             };
-            let lower = name.to_ascii_lowercase();
-            if lower == "shelbythrone.exe"
-                || lower == "sing-box.exe"
-                || lower == "xray.exe"
-                || lower == "system"
-                || lower == "idle"
-                || lower == "registry"
-            {
+            if path.trim().is_empty() {
                 continue;
             }
-            if out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-                continue;
+            let title = titles.get(&pid).cloned().unwrap_or_default();
+            if let Some(existing) = grouped.get_mut(&lower) {
+                existing.instances = existing.instances.saturating_add(1);
+                if existing.title.is_empty() && !title.is_empty() {
+                    existing.title = title;
+                }
+            } else {
+                grouped.insert(
+                    lower,
+                    RunningProcess {
+                        name,
+                        path,
+                        title,
+                        instances: 1,
+                    },
+                );
             }
-            out.push((name, Some(path)));
         }
-        out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        let mut out: Vec<RunningProcess> = grouped.into_values().collect();
+        out.sort_by(|a, b| {
+            // Программы с видимыми окнами — наверху, затем фоновые процессы.
+            // Внутри группы — по понятному названию, а не по имени exe.
+            let a_name = if a.title.is_empty() { &a.name } else { &a.title };
+            let b_name = if b.title.is_empty() { &b.name } else { &b.title };
+            a.title
+                .is_empty()
+                .cmp(&b.title.is_empty())
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+        });
         out
+    }
+
+    /// Запущенные программы для «Диспетчера задач»: по одной строке на exe.
+    /// Дубликаты одного приложения объединяются, в строке сохраняется число копий.
+    pub fn running_processes() -> Vec<RunningProcess> {
+        let titles = visible_window_titles();
+        collect_running_processes(snapshot_processes(), &titles, process_path)
     }
 
     /// PID всех процессов с указанным именем exe (без пути).
@@ -315,6 +480,77 @@ mod imp {
         out.extend(parse6(&b6));
         out
     }
+
+    /// Дождаться выхода старого процесса после подтверждения UAC. Нужно, чтобы
+    /// новый экземпляр не столкнулся с ещё работающими ядром и системным прокси.
+    pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            // Процесса уже нет либо доступ к нему не получен. В обоих случаях
+            // ждать бессмысленно — новый экземпляр продолжит запуск сам.
+            return true;
+        }
+        let millis = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let result = unsafe { WaitForSingleObject(handle, millis) };
+        unsafe { CloseHandle(handle) };
+        result == WAIT_OBJECT_0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn task_manager_groups_copies_and_keeps_window_titles() {
+            let snapshot = vec![
+                (10, "Discord.exe".to_string()),
+                (11, "discord.exe".to_string()),
+                (12, "notepad.exe".to_string()),
+                (13, "sing-box.exe".to_string()),
+                (14, "protected.exe".to_string()),
+            ];
+            let titles = HashMap::from([
+                (10, "Discord".to_string()),
+                (11, "Discord — личные сообщения".to_string()),
+            ]);
+            let processes = collect_running_processes(snapshot, &titles, |pid| {
+                (pid != 14).then(|| format!("C:\\Apps\\{pid}.exe"))
+            });
+            assert_eq!(processes.len(), 2);
+            let discord = processes
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case("discord.exe"))
+                .unwrap();
+            assert_eq!(discord.instances, 2);
+            assert!(discord.title.starts_with("Discord"));
+            assert!(!processes.iter().any(|p| p.name == "sing-box.exe"));
+            // Программа с видимым окном должна быть выше фоновой.
+            assert_eq!(processes[0].name, "Discord.exe");
+        }
+
+        #[test]
+        fn task_manager_deduplicates_case_insensitively() {
+            let snapshot = vec![
+                (20, "Game.exe".to_string()),
+                (21, "GAME.EXE".to_string()),
+            ];
+            let processes = collect_running_processes(snapshot, &HashMap::new(), |_| {
+                Some("C:\\Game\\game.exe".to_string())
+            });
+            assert_eq!(processes.len(), 1);
+            assert_eq!(processes[0].instances, 2);
+            assert!(processes[0].title.is_empty());
+        }
+
+        #[test]
+        fn live_task_manager_lists_real_programs() {
+            let processes = running_processes();
+            assert!(!processes.is_empty(), "в Windows должна найтись хотя бы одна программа");
+            assert!(processes.iter().all(|p| !p.name.is_empty() && !p.path.is_empty()));
+            assert!(processes.iter().all(|p| !p.name.eq_ignore_ascii_case("shelbythrone.exe")));
+            assert!(processes.iter().all(|p| p.instances >= 1));
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -322,7 +558,7 @@ pub use imp::*;
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{OwnedProcess, TcpConn};
+    use super::{OwnedProcess, RunningProcess, TcpConn};
     use std::path::Path;
 
     pub fn process_path(_pid: u32) -> Option<String> {
@@ -340,7 +576,7 @@ mod imp {
     pub fn tcp_outbound_connections() -> Vec<TcpConn> {
         Vec::new()
     }
-    pub fn running_processes() -> Vec<(String, Option<String>)> {
+    pub fn running_processes() -> Vec<RunningProcess> {
         Vec::new()
     }
     pub fn process_ids_named(_name: &str) -> Vec<u32> {
@@ -348,6 +584,12 @@ mod imp {
     }
     pub fn terminate_pid(_pid: u32) -> bool {
         false
+    }
+    pub fn file_version(_path: &Path) -> Option<String> {
+        None
+    }
+    pub fn wait_for_process_exit(_pid: u32, _timeout: std::time::Duration) -> bool {
+        true
     }
 }
 

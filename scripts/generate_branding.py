@@ -15,12 +15,14 @@ Optional flags:
     --qa            also write preview sheets into qa/screenshots-native/branding/
 
 Outputs (resources/branding):
-    shelbythrone.svg (source), shelbythrone.png (512), shelbythrone-256.png,
-    shelbythrone-128.png, shelbythrone-64.png, shelbythrone-32.png,
+    shelbythrone.svg (source), brand-glyph.svg (theme-tinted app glyph),
+    shelbythrone.png (512), shelbythrone-256.png, shelbythrone-128.png,
+    shelbythrone-64.png, shelbythrone-32.png,
     shelbythrone.ico (16/24/32/48/64/128/256), tray.png, tray.ico (32)
 Copies:
     native/assets/branding/{icon.ico,icon.png,icon-256.png,icon-128.png,icon-64.png,
-                            icon-32.png,logo.svg,tray.png,tray.ico}
+                            icon-32.png,logo.svg,logo-glyph.svg,tray.png,tray.ico}
+    native/ui/assets/{icon.png,brand-mark.png,brand-glyph.svg,tray*.png}
 
 Chrome is needed only for this optional branding regeneration, not for building
 or running the ShelbyThrone app itself.
@@ -44,7 +46,11 @@ from PIL import Image, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 BRAND_DIR = ROOT / "resources" / "branding"
 SVG_PATH = BRAND_DIR / "shelbythrone.svg"
+GLYPH_PATH = BRAND_DIR / "brand-glyph.svg"
+TRAY_ON_SVG = BRAND_DIR / "tray-on.svg"
+TRAY_OFF_SVG = BRAND_DIR / "tray-off.svg"
 NATIVE_BRAND_DIR = ROOT / "native" / "assets" / "branding"
+NATIVE_UI_ASSETS = ROOT / "native" / "ui" / "assets"
 QA_DIR = ROOT / "qa" / "screenshots-native" / "branding"
 
 MASTER_SIZE = 512
@@ -78,15 +84,15 @@ def find_chrome(explicit: str | None) -> Path:
     )
 
 
-def render_master_png(chrome: Path) -> Image.Image:
-    """Rasterize the SVG at 512x512 with a transparent background."""
-    if not SVG_PATH.is_file():
-        raise SystemExit(f"Vector source is missing: {SVG_PATH}")
+def render_svg_png(chrome: Path, vector: Path, size: int) -> Image.Image:
+    """Rasterize a square SVG with a transparent background using headless Chrome."""
+    if not vector.is_file():
+        raise SystemExit(f"Vector source is missing: {vector}")
     with tempfile.TemporaryDirectory(prefix="shelby-brand-") as tmp:
         tmp_dir = Path(tmp)
         shot = tmp_dir / "master.png"
         profile = tmp_dir / "chrome-profile"
-        url = SVG_PATH.as_uri()
+        url = vector.as_uri()
         cmd = [
             str(chrome),
             "--headless=new",
@@ -96,7 +102,7 @@ def render_master_png(chrome: Path) -> Image.Image:
             "--no-default-browser-check",
             "--force-device-scale-factor=1",
             "--default-background-color=00000000",
-            f"--window-size={MASTER_SIZE},{MASTER_SIZE}",
+            f"--window-size={size},{size}",
             f"--user-data-dir={profile}",
             f"--screenshot={shot}",
             url,
@@ -109,9 +115,9 @@ def render_master_png(chrome: Path) -> Image.Image:
             )
         with Image.open(shot) as opened:
             image = opened.convert("RGBA")
-    if image.size != (MASTER_SIZE, MASTER_SIZE):
+    if image.size != (size, size):
         raise SystemExit(
-            f"Unexpected master size {image.size}; expected {(MASTER_SIZE, MASTER_SIZE)}"
+            f"Unexpected image size {image.size}; expected {(size, size)}"
         )
     corner = image.getpixel((0, 0))
     if corner[3] != 0:
@@ -119,6 +125,11 @@ def render_master_png(chrome: Path) -> Image.Image:
             "Master background is not transparent (is --default-background-color supported?)."
         )
     return image
+
+
+def render_master_png(chrome: Path) -> Image.Image:
+    """Rasterize the main 512×512 brand mark with a transparent background."""
+    return render_svg_png(chrome, SVG_PATH, MASTER_SIZE)
 
 
 def resize_icon(master: Image.Image, size: int) -> Image.Image:
@@ -304,10 +315,22 @@ def main() -> int:
 
     # --- Tray (32px) -----------------------------------------------------
     tray_png = BRAND_DIR / "tray.png"
-    resize_icon(master, TRAY_SIZE).save(tray_png, format="PNG", optimize=True)
+    tray_on = render_svg_png(chrome, TRAY_ON_SVG, 64)
+    tray_off = render_svg_png(chrome, TRAY_OFF_SVG, 64)
+    tray_on_path = BRAND_DIR / "tray-on.png"
+    tray_off_path = BRAND_DIR / "tray-off.png"
+    tray_on.save(tray_on_path, format="PNG", optimize=True)
+    tray_off.save(tray_off_path, format="PNG", optimize=True)
+    resize_icon(tray_off, TRAY_SIZE).save(tray_png, format="PNG", optimize=True)
     tray_ico = BRAND_DIR / "tray.ico"
     tray_ico.write_bytes(build_ico([resize_icon(master, TRAY_SIZE)]))
     validate_ico(tray_ico, [TRAY_SIZE])
+    tray_on_ico = BRAND_DIR / "tray-on.ico"
+    tray_off_ico = BRAND_DIR / "tray-off.ico"
+    tray_on_ico.write_bytes(build_ico([resize_icon(tray_on, TRAY_SIZE)]))
+    tray_off_ico.write_bytes(build_ico([resize_icon(tray_off, TRAY_SIZE)]))
+    validate_ico(tray_on_ico, [TRAY_SIZE])
+    validate_ico(tray_off_ico, [TRAY_SIZE])
 
     # --- Copies ----------------------------------------------------------
     if not args.no_copy:
@@ -320,10 +343,26 @@ def main() -> int:
             png_files[64]: NATIVE_BRAND_DIR / "icon-64.png",
             png_files[32]: NATIVE_BRAND_DIR / "icon-32.png",
             SVG_PATH: NATIVE_BRAND_DIR / "logo.svg",
+            GLYPH_PATH: NATIVE_BRAND_DIR / "logo-glyph.svg",
             tray_png: NATIVE_BRAND_DIR / "tray.png",
             tray_ico: NATIVE_BRAND_DIR / "tray.ico",
+            tray_on_path: NATIVE_BRAND_DIR / "tray-on.png",
+            tray_off_path: NATIVE_BRAND_DIR / "tray-off.png",
+            tray_on_ico: NATIVE_BRAND_DIR / "tray-on.ico",
+            tray_off_ico: NATIVE_BRAND_DIR / "tray-off.ico",
         }
         for source, target in copies.items():
+            shutil.copyfile(source, target)
+        NATIVE_UI_ASSETS.mkdir(parents=True, exist_ok=True)
+        ui_copies = {
+            master_path: NATIVE_UI_ASSETS / "icon.png",
+            png_files[256]: NATIVE_UI_ASSETS / "brand-mark.png",
+            GLYPH_PATH: NATIVE_UI_ASSETS / "brand-glyph.svg",
+            tray_png: NATIVE_UI_ASSETS / "tray.png",
+            tray_on_path: NATIVE_UI_ASSETS / "tray-on.png",
+            tray_off_path: NATIVE_UI_ASSETS / "tray-off.png",
+        }
+        for source, target in ui_copies.items():
             shutil.copyfile(source, target)
 
     if args.qa:
@@ -338,6 +377,8 @@ def main() -> int:
         ico_path,
         tray_png,
         tray_ico,
+        tray_on_path,
+        tray_off_path,
     ]
     for path in listed:
         if path.suffix == ".svg":

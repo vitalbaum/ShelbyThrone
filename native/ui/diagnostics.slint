@@ -1,0 +1,203 @@
+import { Theme, Data, Actions, View, DoctorStepRow } from "data.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Card, SoftPanel, Icon, AppButton, StatusBadge, Tag, KickerText, HintText } from "widgets.slint";
+
+component IntroFeature inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <image> icon;
+    height: 102px;
+    border-radius: 18px;
+    background: Theme.paper;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 15px; padding-bottom: 14px;
+        spacing: 5px;
+        Rectangle {
+            width: 32px; height: 32px; border-radius: 10px; background: Theme.mint-soft;
+            Icon { width: 100%; height: 100%; icon-size: 17px; source: root.icon; tint: Theme.accent; }
+        }
+        Text { text: root.title; font-family: "Inter"; font-size: 12px; font-weight: 600; color: Theme.ink; }
+        Text { text: root.desc; font-family: "Inter"; font-size: 10px; color: Theme.muted; wrap: word-wrap; line-height-factor: 1.15; }
+    }
+}
+
+component DoctorStepView inherits Rectangle {
+    in property <DoctorStepRow> step;
+    in property <bool> last: false;
+    horizontal-stretch: 1;
+    height: 66px;
+    background: transparent;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 28px; height: 28px; border-radius: 14px;
+        background: root.step.tone == "ok" ? Theme.mint-soft
+            : root.step.tone == "error" ? Theme.danger-soft
+            : root.step.tone == "warn" ? Theme.orange-soft : Theme.surface-2;
+        border-width: 1px;
+        border-color: root.step.tone == "ok" ? Theme.line-2
+            : root.step.tone == "error" ? Theme.danger-line
+        : root.step.tone == "warn" ? Theme.warning-line : Theme.line;
+        Text {
+            width: 100%; height: 100%;
+            text: root.step.number;
+            font-family: "JetBrains Mono"; font-size: 10px; font-weight: 600;
+            color: root.step.tone == "ok" ? Theme.accent-2
+                : root.step.tone == "error" ? Theme.danger
+                : root.step.tone == "warn" ? Theme.orange : Theme.muted;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    if !root.last: Rectangle {
+        x: 13px; y: 28px; width: 1px; height: 30px; background: Theme.line;
+    }
+
+    // Фиксированные колонки не дают длинной строке «до/после» сдвигать
+    // статус шага к середине карточки.
+    Text {
+        x: 44px; y: 0px;
+        width: root.width - 44px - 126px;
+        height: 19px;
+        text: root.step.title;
+        font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink;
+        vertical-alignment: center;
+        wrap: no-wrap; overflow: elide;
+    }
+    Tag {
+        x: root.width - 116px; y: 0px;
+        width: 108px;
+        label: root.step.status; tone: root.step.tone;
+    }
+    Text {
+        x: 44px; y: 21px;
+        width: root.width - 44px;
+        text: root.step.detail;
+        font-family: "Inter"; font-size: 10.5px; color: Theme.muted;
+        wrap: word-wrap;
+    }
+    if root.step.before != "" || root.step.after != "": Text {
+        x: 44px; y: 43px;
+        width: root.width - 44px;
+        height: 15px;
+        text: root.step.before + (root.step.before != "" && root.step.after != "" ? "  →  " : "") + root.step.after;
+        font-family: "JetBrains Mono"; font-size: 9.5px; color: Theme.faint;
+        wrap: no-wrap; overflow: elide;
+    }
+}
+
+component BigCheck inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 128px;
+    height: 128px;
+    border-radius: 64px;
+        background: touch.has-hover ? Theme.surface-3 : Theme.pine;
+    border-width: 1px;
+    border-color: Theme.line-2;
+    drop-shadow-blur: 30px;
+    drop-shadow-offset-y: 12px;
+        drop-shadow-color: #00000066;
+    Icon { width: 100%; height: 100%; icon-size: 48px; source: @image-url("icons/shield.svg"); tint: Theme.accent; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component DiagnosticsPage inherits Rectangle {
+    property <View> v: Data.view;
+    background: transparent;
+    VerticalLayout {
+        padding-left: 32px; padding-right: 32px; padding-top: 12px; padding-bottom: 22px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            cross-axis-alignment: end;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 5px; horizontal-stretch: 1;
+                Text { text: "Диагностика"; font-family: "Inter"; font-size: 30px; font-weight: 600; letter-spacing: -0.8px; color: Theme.ink; }
+                Text { text: "Проверим прокси, DNS, TUN, маршрут и реальный запрос — и аккуратно исправим то, что можно."; font-family: "Inter"; font-size: 12px; color: Theme.muted; }
+            }
+            AppButton { label: "Журнал"; icon: @image-url("icons/terminal.svg"); kind: "ghost"; compact: true; clicked => { Actions.act("dialog", "logs"); } }
+            AppButton { label: root.v.doctor-running ? "Проверяем…" : "Проверить"; icon: @image-url("icons/activity.svg"); kind: "outline"; compact: true; enabled: !root.v.doctor-running; clicked => { Actions.act("doctor-run", ""); } }
+            AppButton { label: root.v.doctor-running ? "Проверяем…" : "Проверить и исправить"; icon: @image-url("icons/wrench.svg"); kind: "primary"; compact: true; enabled: !root.v.doctor-running; clicked => { Actions.act("doctor-fix", ""); } }
+        }
+
+        Rectangle { height: 18px; background: transparent; }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 14px;
+
+                if !root.v.doctor-has-report: Card {
+    background: @linear-gradient(150deg, Theme.hero-start 0%, Theme.hero-mid 58%, Theme.hero-end 100%);
+                    VerticalLayout {
+                        padding-left: 28px; padding-right: 28px; padding-top: 36px; padding-bottom: 34px;
+                        spacing: 12px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        BigCheck { clicked => { Actions.act("doctor-run", ""); } }
+                        Rectangle { height: 5px; background: transparent; }
+                        Text { text: "Проверим всё по шагам"; font-family: "Inter"; font-size: 24px; font-weight: 600; color: Theme.ink; horizontal-alignment: center; }
+                        Text { text: "Диагностика безопасна: она показывает состояние и предлагает исправления. Режим «Проверить и исправить» применит только обратимые действия и сохранит отчёт."; font-family: "Inter"; font-size: 11.5px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; max-width: 640px; line-height-factor: 1.25; }
+                    }
+                }
+
+                if root.v.doctor-has-report: Card {
+                    background: Theme.surface;
+                    VerticalLayout {
+                        padding-left: 24px; padding-right: 24px; padding-top: 20px; padding-bottom: 20px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            cross-axis-alignment: start;
+                            spacing: 15px;
+                            Rectangle {
+                                width: 46px; height: 46px; border-radius: 14px;
+                                background: root.v.doctor-verdict == "ok" ? Theme.mint-soft
+                                    : root.v.doctor-verdict == "error" ? Theme.danger-soft : Theme.orange-soft;
+                                Icon { width: 100%; height: 100%; icon-size: 23px; source: @image-url("icons/shield.svg"); tint: root.v.doctor-verdict == "ok" ? Theme.accent : root.v.doctor-verdict == "error" ? Theme.danger : Theme.orange; }
+                            }
+                            VerticalLayout {
+                                spacing: 3px; horizontal-stretch: 1;
+                                HorizontalLayout {
+                                    spacing: 8px; cross-axis-alignment: center;
+                                    Text { text: root.v.doctor-title; font-family: "Inter"; font-size: 21px; font-weight: 600; color: Theme.ink; horizontal-stretch: 1; wrap: word-wrap; }
+                                    StatusBadge { label: root.v.doctor-verdict == "ok" ? "Всё в порядке" : root.v.doctor-verdict == "error" ? "Есть проблемы" : "Есть замечания"; tone: root.v.doctor-verdict == "ok" ? "ok" : root.v.doctor-verdict == "error" ? "error" : "warn"; height: 26px; width: 166px; }
+                                }
+                                Text { text: root.v.doctor-summary; font-family: "Inter"; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; line-height-factor: 1.25; }
+                                Text { text: root.v.doctor-when; font-family: "JetBrains Mono"; font-size: 9.5px; color: Theme.faint; }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        Text { text: "ШАГИ ПРОВЕРКИ"; font-family: "Inter"; font-size: 9px; font-weight: 700; letter-spacing: 1.3px; color: Theme.accent-2; }
+                        for s[idx] in Data.doctor-steps : DoctorStepView { step: s; last: idx == Data.doctor-steps.length - 1; }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            cross-axis-alignment: center; spacing: 9px;
+                            Icon { icon-size: 16px; source: @image-url("icons/terminal.svg"); tint: Theme.muted; }
+                            Text { text: "Технический лог проверки"; font-family: "Inter"; font-size: 12px; font-weight: 600; color: Theme.ink-2; horizontal-stretch: 1; }
+                            AppButton { label: root.v.doctor-log-open ? "Скрыть лог" : "Показать лог"; icon: @image-url("icons/chevronDown.svg"); kind: "ghost"; compact: true; clicked => { Actions.act("doctor-log", ""); } }
+                        }
+                        if root.v.doctor-log-open: Rectangle {
+                            background: Theme.paper; border-radius: 14px; border-width: 1px; border-color: Theme.line;
+                            height: 260px;
+                            ScrollView {
+                                Text { text: root.v.doctor-log; font-family: "JetBrains Mono"; font-size: 9.5px; color: Theme.muted; wrap: no-wrap; padding: 12px; }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    IntroFeature { title: "TUN, DNS и маршрут"; desc: "Проверяем петлю до сервера и что DNS в полном режиме уходит через VPN."; icon: @image-url("icons/route.svg"); horizontal-stretch: 1; }
+                    IntroFeature { title: "Системный прокси"; desc: "Смотрим WinINet и доступность локального mixed-порта."; icon: @image-url("icons/globe.svg"); horizontal-stretch: 1; }
+                    IntroFeature { title: "Реальный запрос"; desc: "После проверки делаем запрос через прокси и показываем результат."; icon: @image-url("icons/activity.svg"); horizontal-stretch: 1; }
+                }
+                Rectangle { height: 12px; background: transparent; }
+            }
+        }
+    }
+}

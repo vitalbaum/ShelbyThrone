@@ -18,7 +18,7 @@
 - Репозиторий: <https://github.com/itdoginfo/allow-domains>
 - Список `porn.srs` взят из последнего релиза
   <https://github.com/itdoginfo/allow-domains/releases/latest/download/porn.srs> без
-  изменения содержимого. Лента обновляется вместе с глобальными списками.
+  изменения содержимого. Лента обновляется вместе с публичными списками.
 - В репозитории allow-domains на момент сборки не указан файл лицензии; исходные данные
   принадлежат их авторам (itdog.info).
 
@@ -27,20 +27,27 @@
 - `steam-workshop.srs` и `cloudflare-basic.srs` созданы для ShelbyThrone из исходных JSON
   в `src/` командой `sing-box rule-set compile`. Лицензия — в составе проекта ShelbyThrone.
 
-## Встроенный помощник Discord
+## Discord и droute
 
-- **discord-voice-proxy** — открытый проект для загрузки force-proxy в процесс Discord:
-  <https://github.com/runetfreedom/discord-voice-proxy> (GPL-3.0,
-  `LICENSE-discord-voice-proxy.txt`). Используются официальные DLL `DWrite.dll` и
-  `force-proxy.dll` из релиза `v0.2.1`.
-- **force-proxy** — перехват TCP/UDP через SOCKS5:
-  <https://github.com/runetfreedom/force-proxy> (GPL-3.0, `LICENSE-force-proxy.txt`).
-- Помощник включается в настройках и автоматически настраивает обычный Discord
-  (Electron: Stable/PTB/Canary). Локальный SOCKS5 при выключенном VPN переходит на
-  прямое соединение. Discord Phoenix/Sunbird не затрагивается.
+- **droute** — открытый проект snowluwu для TCP/UDP через SOCKS5 в Discord:
+  <https://github.com/snowluwu/droute> (GPL-3.0).
+- `resources/droute/electron/droute.exe` — официальный релиз **2.3.1** для Discord
+  Electron (Stable/PTB/Canary), SHA-256 `1c6a6400606dda80b8bdb7bba50d009f7a9c1d1c809b55ade78e1754cb9823f8`.
+- `resources/droute/phoenix/droute.exe` — официальный релиз **3.0.0-rc.2** для Discord
+  Phoenix/Sunbird, SHA-256 `35944e35f887243585b394903e8b8ff917e7ffc41eea8e54ddc9636276bfa7a1`.
+- Лицензии и README каждой ветки лежат рядом с её exe. Droute использует Weave и
+  MinHook; их лицензии — в `resources/droute/*/licenses/`.
+- Старые файлы force-proxy (`native/assets/discord-proxy`) больше не устанавливаются.
+  Код умеет распознать и удалить только установленные ShelbyThrone 1.0 файлы.
 
 ## Ядра (`resources/cores`)
 
-- **sing-box 1.14.9** — GPL-3.0 (`LICENSE-sing-box.txt`), <https://github.com/SagerNet/sing-box>
+- **sing-box 1.14.10** — GPL-3.0 (`LICENSE-sing-box.txt`), <https://github.com/SagerNet/sing-box>
 - **Xray-core 26.11.9** — MPL-2.0 (`LICENSE-xray.txt`), <https://github.com/XTLS/Xray-core>
 - **wintun.dll** — Prebuilt Binaries License (`LICENSE-wintun.txt`), <https://www.wintun.net/>
+
+## Флаги стран
+
+- Иконки флагов для интерфейса собраны из **flag-icons 7.9.0** (MIT, Panayiotis Lipiridis):
+  <https://github.com/lipis/flag-icons>. Исходные SVG не входят в portable-сборку:
+  в exe встроены только подготовленные PNG и уведомление об авторстве.

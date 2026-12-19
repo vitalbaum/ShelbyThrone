@@ -524,6 +524,46 @@ fn ip_cidr(value: &str) -> String {
     }
 }
 
+/// IP-адреса VPN-сервера, которые нельзя забирать в TUN: иначе сам исходящий
+/// сокет ядра (и Xray-помощника) уходит обратно в туннель и получается петля.
+///
+/// Раньше это делалось только для Xray-профилей. Но собственный outbound
+/// sing-box тоже может замкнуться, особенно если auto_detect_interface не смог
+/// определить физический интерфейс. Поэтому исключаем адрес сервера для
+/// любого TUN-профиля и для обоих ядер.
+fn tun_server_excludes(profile: Option<&ProfileInternal>) -> Vec<String> {
+    let Some(p) = profile else {
+        return Vec::new();
+    };
+    let host = p.profile.server.trim();
+    if host.is_empty() {
+        return Vec::new();
+    }
+    let mut ips: Vec<IpAddr> = Vec::new();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        ips.push(ip);
+    } else {
+        // Берём все адреса, которые может выбрать резолвер. Для CDN-фронтинга
+        // это важно: один A-адрес может отличаться от того, что выберет ядро.
+        if let Ok(addrs) = (host, p.profile.port).to_socket_addrs() {
+            for a in addrs {
+                ips.push(a.ip());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ip in ips {
+        let cidr = match ip {
+            IpAddr::V4(_) => format!("{ip}/32"),
+            IpAddr::V6(_) => format!("{ip}/128"),
+        };
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    }
+    out
+}
+
 /// Правила маршрутизации для доменов/IP. `outbound` — "proxy" или "direct".
 fn domain_rule_objects(rules: &[&DomainRule], outbound: &str, target: &mut Vec<Value>) {
     let mut domains: Vec<String> = Vec::new();
@@ -597,7 +637,20 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     });
 
     // --- dns ---
+    // В полноэкранном TUN нельзя отдавать DNS «как в системе»: системный
+    // резолвер сам уходит в TUN, а локальный DNS-сервер sing-box может
+    // обратиться к нему повторно — получается петля, и не открывается вообще
+    // ничего. При «Весь трафик через VPN» всегда используем DNS поверх VPN.
+    // Для явно выбранных UDP/TCP/DoH это уже так (detour ниже).
+    let tun_full = s.tun_enabled && mode == RouteMode::Full && proxy_available;
     let dns = match s.dns_mode {
+        DnsMode::System if tun_full => json!({
+            "servers": [
+                {"type": "local", "tag": "dns-local"},
+                {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"}
+            ],
+            "final": "dns-remote",
+        }),
         DnsMode::System => json!({
             "servers": [{"type": "local", "tag": "dns-local"}],
             "final": "dns-local",
@@ -637,34 +690,15 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
         "listen": if s.allow_lan { "0.0.0.0" } else { "127.0.0.1" },
         "listen_port": s.mixed_port,
     }));
-    // Xray-помощник (XHTTP и др.) — отдельный процесс. В TUN его собственное
-    // соединение к серверу VPN тоже попадает в TUN и уходит обратно в Xray —
-    // получается петля, из-за которой в TUN «ничего не грузится». Исключаем
-    // IP сервера из маршрутов TUN, чтобы трафик Xray к серверу шёл напрямую.
-    let mut tun_exclude: Vec<String> = PRIVATE_CIDRS.iter().map(|s| s.to_string()).collect();
-    if s.tun_enabled && input.xray_port.is_some() {
-        if let Some(p) = profile {
-            let host = p.profile.server.trim();
-            let port = p.profile.port;
-            let mut ips: Vec<IpAddr> = Vec::new();
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                ips.push(ip);
-            } else if let Ok(addrs) = format!("{host}:{port}").to_socket_addrs() {
-                for a in addrs {
-                    ips.push(a.ip());
-                }
-            }
-            for ip in ips {
-                let cidr = match ip {
-                    IpAddr::V4(_) => format!("{ip}/32"),
-                    IpAddr::V6(_) => format!("{ip}/128"),
-                };
-                if !tun_exclude.contains(&cidr) {
-                    tun_exclude.push(cidr);
-                }
-            }
-        }
-    }
+    // На уровне ОС исключаем ТОЛЬКО адрес VPN-сервера. Частные сети не
+    // исключаем: они и так уходят в direct правилом ниже, но при этом остаются
+    // под управлением TUN. Исключение 172.16.0.0/12 задевало собственный адрес
+    // адаптера 172.19.0.1/30 и на Windows могло оставить систему без маршрута.
+    let tun_exclude = if s.tun_enabled {
+        tun_server_excludes(profile)
+    } else {
+        Vec::new()
+    };
     if s.tun_enabled {
         inbounds.push(json!({
             "type": "tun",
@@ -673,6 +707,7 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
             "address": ["172.19.0.1/30"],
             "auto_route": true,
             "strict_route": true,
+            "dns_mode": "hijack",
             "route_exclude_address": tun_exclude,
             "stack": s.tun_stack,
             "mtu": s.mtu,
@@ -680,7 +715,7 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     }
     // Отдельный локальный inbound для встроенного помощника Discord. Через него
     // трафик Discord всегда идёт в proxy, независимо от пользовательских списков.
-    if proxy_available {
+    if proxy_available && s.discord_helper {
         let (_, discord_vpn_port) = crate::discord_helper::ports(s);
         inbounds.push(json!({
             "type": "mixed",
@@ -694,7 +729,7 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     let mut rules: Vec<Value> = Vec::new();
     rules.push(json!({"action": "sniff"}));
     rules.push(json!({"protocol": "dns", "action": "hijack-dns"}));
-    if proxy_available {
+    if proxy_available && s.discord_helper {
         rules.push(json!({"inbound": ["discord-vpn-in"], "outbound": "proxy"}));
     }
     if mode != RouteMode::Direct {
@@ -702,9 +737,9 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     }
     // Служебные проверки доступности VPN и определения страны выхода через
     // локальный mixed-порт должны гарантированно идти через proxy, а не напрямую.
-    if proxy_available {
-        // Встроенный помощник для Discord: при активном TUN голос/RTC и остальной
-        // трафик Discord идут через VPN даже без пользовательских списков.
+    // Встроенный помощник для Discord: когда он включён, голос/RTC и остальной
+    // трафик Discord идут через VPN даже без пользовательских списков.
+    if proxy_available && s.discord_helper {
         rules.push(json!({
             "process_name": [
                 "Discord.exe",
@@ -714,6 +749,8 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
             ],
             "outbound": "proxy"
         }));
+    }
+    if proxy_available {
         rules.push(json!({
             "domain": [
                 "www.gstatic.com",
@@ -730,19 +767,11 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     // «Только выбранное — в VPN». В режиме full весь трафик идёт через proxy,
     // никакие списки/исключения не применяются.
     if proxy_available && mode == RouteMode::Selected {
-        let scanner_rules: Vec<&DomainRule> = input
-            .domain_rules
-            .iter()
-            .filter(|r| r.source == RuleSource::Scanner)
-            .collect();
         let manual_rules: Vec<&DomainRule> = input
             .domain_rules
             .iter()
             .filter(|r| r.source == RuleSource::Manual)
             .collect();
-        // Записи сканера всегда через proxy (и приоритетнее пользовательских direct-правил в full).
-        domain_rule_objects(&scanner_rules, "proxy", &mut rules);
-
         let user_target = "proxy";
         if !input.rule_sets.is_empty() {
             let tags: Vec<&str> = input.rule_sets.iter().map(|r| r.tag.as_str()).collect();
@@ -799,11 +828,12 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     route.insert("final".into(), json!(final_tag));
     route.insert("auto_detect_interface".into(), json!(true));
     route.insert("default_domain_resolver".into(), json!("dns-local"));
-    if input
-        .app_rules
-        .iter()
-        .any(|a| !a.process_name.trim().is_empty() || a.path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
-        && proxy_available
+    if proxy_available
+        && (s.discord_helper
+            || input.app_rules.iter().any(|a| {
+                !a.process_name.trim().is_empty()
+                    || a.path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false)
+            }))
     {
         route.insert("find_process".into(), json!(true));
     }
@@ -948,7 +978,7 @@ mod tests {
                 id: "d2".into(),
                 value: "1.2.3.0/24".into(),
                 kind: DomainKind::Cidr,
-                source: RuleSource::Scanner,
+                source: RuleSource::Manual,
                 note: String::new(),
                 created_at: 1,
             },
@@ -1016,7 +1046,7 @@ mod tests {
                 id: "d".into(),
                 value: "blocked.example".into(),
                 kind: DomainKind::Domain,
-                source: RuleSource::Scanner,
+                source: RuleSource::Manual,
                 note: String::new(),
                 created_at: 1,
             }],
@@ -1348,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn tun_excludes_xray_server_address() {
+    fn tun_excludes_server_address_for_every_core() {
         let dir = test_dir("cfg5");
         let log = dir.join("core.log");
         let mut settings = base_settings();
@@ -1397,7 +1427,142 @@ mod tests {
             .filter_map(|v| v.as_str())
             .collect::<Vec<_>>();
         assert!(excluded.contains(&"203.0.113.7/32"), "server IP must bypass TUN: {excluded:?}");
+        // Частные сети не должны выпадать из системного маршрута TUN.
+        assert!(!excluded.contains(&"172.16.0.0/12"), "TUN subnet must not be excluded: {excluded:?}");
+        assert!(!excluded.contains(&"10.0.0.0/8"), "private ranges are routed by rules: {excluded:?}");
         check_with_singbox(&cfg, "cfg5").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Тот же сервер, но нативный outbound sing-box (без Xray).
+        let native_profile = profile(
+            NodeConfig::Hysteria2(Hysteria2Config {
+                password: "pw".into(),
+                sni: Some("h.example.com".into()),
+                insecure: true,
+                ..Default::default()
+            }),
+            "203.0.113.7",
+            443,
+        );
+        let cfg = build_config(&ConfigInput {
+            settings: &settings,
+            profile: Some(&native_profile),
+            xray_port: None,
+            rule_sets: &[],
+            domain_rules: &[],
+            app_rules: &[],
+            core_log: &log,
+        })
+        .unwrap();
+        let excluded = cfg["inbounds"][1]["route_exclude_address"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(excluded, vec!["203.0.113.7/32"]);
+        check_with_singbox(&cfg, "cfg5b").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tun_full_uses_dns_through_vpn_and_gvisor_by_default() {
+        let dir = test_dir("cfg-full-tun");
+        let log = dir.join("core.log");
+        let mut settings = base_settings();
+        settings.tun_enabled = true;
+        settings.mode = RouteMode::Full;
+        // Пользователь оставил «Как в системе» — в полном TUN это раньше
+        // превращалось в системный резолвер, завёрнутый сам в себя.
+        settings.dns_mode = DnsMode::System;
+        assert_eq!(settings.tun_stack, TunStack::Gvisor);
+        let p = profile(
+            NodeConfig::Hysteria2(Hysteria2Config {
+                password: "pw".into(),
+                sni: Some("h.example.com".into()),
+                insecure: true,
+                ..Default::default()
+            }),
+            "203.0.113.7",
+            443,
+        );
+        let cfg = build_config(&ConfigInput {
+            settings: &settings,
+            profile: Some(&p),
+            xray_port: None,
+            rule_sets: &[],
+            domain_rules: &[],
+            app_rules: &[],
+            core_log: &log,
+        })
+        .unwrap();
+        assert_eq!(cfg["inbounds"][1]["stack"], "gvisor");
+        assert_eq!(cfg["dns"]["final"], "dns-remote");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "https");
+        assert_eq!(cfg["dns"]["servers"][1]["detour"], "proxy");
+        assert_eq!(cfg["route"]["final"], "proxy");
+        assert_eq!(cfg["inbounds"][1]["route_exclude_address"], serde_json::json!(["203.0.113.7/32"]));
+        check_with_singbox(&cfg, "cfg-full-tun").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discord_is_forced_through_vpn_only_when_the_switch_is_on() {
+        let dir = test_dir("cfg-discord-toggle");
+        let log = dir.join("core.log");
+        let p = profile(
+            NodeConfig::Hysteria2(Hysteria2Config {
+                password: "pw".into(),
+                sni: Some("h.example.com".into()),
+                insecure: true,
+                ..Default::default()
+            }),
+            "203.0.113.7",
+            443,
+        );
+        let build = |settings: &Settings| {
+            build_config(&ConfigInput {
+                settings,
+                profile: Some(&p),
+                xray_port: None,
+                rule_sets: &[],
+                domain_rules: &[],
+                app_rules: &[],
+                core_log: &log,
+            })
+            .unwrap()
+        };
+
+        // Выключенный переключатель — обычная маршрутизация по спискам.
+        // Ни отдельного Discord-inbound, ни принудительного правила нет.
+        let mut settings = base_settings();
+        settings.mode = RouteMode::Selected;
+        settings.discord_helper = false;
+        let off = build(&settings);
+        assert!(off["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["tag"] != "discord-vpn-in"));
+        let off_rules = serde_json::to_string(&off["route"]["rules"]).unwrap();
+        assert!(!off_rules.contains("Discord.exe"));
+        assert!(!off_rules.contains("discord-vpn-in"));
+        assert!(off["route"].get("find_process").is_none());
+        check_with_singbox(&off, "cfg-discord-off").unwrap();
+
+        // Включённый — Discord идёт в proxy независимо от выбранных списков.
+        settings.discord_helper = true;
+        let on = build(&settings);
+        assert!(on["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["tag"] == "discord-vpn-in"));
+        let on_rules = serde_json::to_string(&on["route"]["rules"]).unwrap();
+        assert!(on_rules.contains("discord-vpn-in"));
+        assert!(on_rules.contains("Discord.exe"));
+        assert_eq!(on["route"]["find_process"], true);
+        check_with_singbox(&on, "cfg-discord-on").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

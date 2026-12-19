@@ -47,6 +47,9 @@ fn find_rc() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/branding/icon.ico");
+    // Компилируем декларативный интерфейс Slint вместе с ресурсами (шрифты, иконки).
+    println!("cargo:rerun-if-changed=ui");
+    slint_build::compile("ui/main.slint").expect("Не удалось скомпилировать интерфейс Slint из ui/main.slint");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -70,6 +73,14 @@ fn main() {
     }
     let rc_file = out_dir.join("shelbythrone.rc");
     let res_file = out_dir.join("shelbythrone.res");
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let mut nums: Vec<u16> = version
+        .split('.')
+        .filter_map(|part| part.parse::<u16>().ok())
+        .collect();
+    nums.resize(4, 0);
+    nums.truncate(4);
+    let version_comma = format!("{},{},{},{}", nums[0], nums[1], nums[2], nums[3]);
     let content = r#"#pragma code_page(65001)
 1 ICON "shelbythrone.ico"
 1 VERSIONINFO
@@ -100,7 +111,9 @@ BEGIN
     VALUE "Translation", 0x409, 1200
   END
 END
-"#;
+"#
+    .replace("1,0,0,0", &version_comma)
+    .replace("1.0.0.0", &version);
     if let Err(e) = std::fs::write(&rc_file, content) {
         println!("cargo:warning=Не удалось записать .rc ({e}).");
         return;

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -18,11 +19,20 @@ use crate::http;
 use crate::models::*;
 use crate::parse;
 use crate::paths;
-use crate::ruleindex::RuleSetMatcher;
-use crate::scanner::{self, ScannerRuntime};
 use crate::store;
 use crate::system_proxy;
 use crate::util;
+
+/// Как часто проверяем активный выход, сколько ошибок подряд терпим и как
+/// быстро разрешаем следующее автопереключение. Четыре ошибки с интервалом
+/// две секунды — это примерно 6–8 секунд, а не две минуты, как было раньше.
+const HEALTH_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+const HEALTH_FAILURE_THRESHOLD: u32 = 4;
+const AUTO_SWITCH_COOLDOWN: Duration = Duration::from_secs(10);
+const RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+/// Если после возврата на «оживший» сервер он снова не прошёл проверку,
+/// не дёргаем его каждые пять секунд: даём маршруту минуту на стабилизацию.
+const RECOVERY_RETRY_AFTER_BOUNCE: Duration = Duration::from_secs(60);
 
 pub struct CoreRuntime {
     pub phase: CorePhase,
@@ -48,6 +58,12 @@ pub struct CoreRuntime {
     pub health_failures: u32,
     pub health_probe_at: Option<Instant>,
     pub last_auto_switch: Option<Instant>,
+    /// Сервер, который оборвался и на который нужно вернуться, как только
+    /// его порт снова начнёт отвечать. Живёт только до ручного выбора профиля.
+    pub auto_recovery_target: Option<String>,
+    pub recovery_probe_at: Option<Instant>,
+    /// Последний удачный возврат: (id, когда). Используется как антидребезг.
+    pub recent_recovery: Option<(String, Instant)>,
     /// После каждого подключения заново определяем страну выхода (важно для каскадов).
     pub exit_lookup_pending: bool,
 }
@@ -76,6 +92,9 @@ impl Default for CoreRuntime {
             health_failures: 0,
             health_probe_at: None,
             last_auto_switch: None,
+            auto_recovery_target: None,
+            recovery_probe_at: None,
+            recent_recovery: None,
             exit_lookup_pending: false,
         }
     }
@@ -113,12 +132,8 @@ pub struct Inner {
     pub domain_rules: Vec<DomainRule>,
     pub app_rules: Vec<AppRule>,
     pub imported_registry: Vec<RegistryEntry>,
-    pub scanner_hits: Vec<ScannerHit>,
-    pub scanner_last_scan_at: Option<u64>,
-    pub scanner_scanned_connections: u64,
     pub doctor: Option<DoctorReport>,
     pub runtime: CoreRuntime,
-    pub scanner_rt: ScannerRuntime,
     pub rule_sets_revision: u64,
 }
 
@@ -141,10 +156,13 @@ pub struct AppState {
     pub resources_dir: PathBuf,
     pub portable: bool,
     pub is_admin: bool,
-    pub cores: CoresInfo,
+    pub cores: Mutex<CoresInfo>,
     pub version: String,
     pub inner: Mutex<Inner>,
     pub op_lock: Mutex<()>,
+    /// Выход может быть запрошен одновременно крестиком, треем и `run()`.
+    /// Тяжёлую остановку выполняем ровно один раз.
+    pub shutdown_started: AtomicBool,
     /// Кэш списка правил: не читает файлы на каждый кадр/опрос.
     pub rule_sets_cache: Mutex<(u64, Vec<RuleSetInfo>)>,
 }
@@ -191,6 +209,10 @@ fn detect_cores(resources_dir: &Path) -> CoresInfo {
     } else {
         None
     };
+    let de_dir = crate::updates::droute_dir(resources_dir, false);
+    let dp_dir = crate::updates::droute_dir(resources_dir, true);
+    let de_exe = de_dir.join("droute.exe");
+    let dp_exe = dp_dir.join("droute.exe");
     CoresInfo {
         sing_box: CoreInfo {
             name: "sing-box".to_string(),
@@ -203,6 +225,24 @@ fn detect_cores(resources_dir: &Path) -> CoresInfo {
             available: xr_avail,
             version: xr_ver,
             path: Some(xr.to_string_lossy().to_string()),
+        },
+        droute_electron: CoreInfo {
+            name: "droute · Electron".to_string(),
+            available: de_exe.is_file(),
+            version: crate::updates::installed_version(
+                crate::updates::ComponentId::DrouteElectron,
+                resources_dir,
+            ),
+            path: Some(de_exe.to_string_lossy().to_string()),
+        },
+        droute_phoenix: CoreInfo {
+            name: "droute · Phoenix".to_string(),
+            available: dp_exe.is_file(),
+            version: crate::updates::installed_version(
+                crate::updates::ComponentId::DroutePhoenix,
+                resources_dir,
+            ),
+            path: Some(dp_exe.to_string_lossy().to_string()),
         },
     }
 }
@@ -427,10 +467,78 @@ impl AppState {
     pub fn apply_discord_helper_blocking(&self) -> Result<String, String> {
         let settings = self.current_settings();
         if settings.discord_helper {
-            crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)
+            let relay = crate::discord_helper::ensure(&settings, &self.data_dir, &self.resources_dir)?;
+            let (relay_port, _) = crate::discord_helper::ports(&settings);
+            let droute = crate::discord_droute::apply(
+                &self.resources_dir,
+                relay_port,
+                &self.data_dir,
+            )?;
+            let msg = format!("{relay}; {droute}");
+            self.log("info", &format!("Discord / droute: {msg}"));
+            Ok(msg)
         } else {
-            Ok(crate::discord_helper::disable(&self.data_dir, &self.resources_dir))
+            // Если Discord открыт, снимать droute сейчас нельзя: ярлык/модуль
+            // продолжит указывать на SOCKS-шлюз. Откладываем очистку до
+            // следующего запуска (App::new всегда вызывает этот метод), а шлюз
+            // пока оставляем живым.
+            if crate::discord_droute::discord_running() {
+                let msg = "Discord запущен — droute и SOCKS-шлюз будут убраны при следующем запуске после закрытия Discord".to_string();
+                self.log("warn", &format!("Discord / droute: {msg}"));
+                return Ok(msg);
+            }
+            let droute = crate::discord_droute::uninstall_all(&self.resources_dir, &self.data_dir);
+            let relay = crate::discord_helper::disable(&self.data_dir, &self.resources_dir);
+            let msg = format!("{droute}; {relay}");
+            self.log("info", &format!("Discord / droute: {msg}"));
+            Ok(msg)
         }
+    }
+
+    /// Перечитать версии ядер/droute после обновления. Остальные места читают
+    /// снимок через `snapshot()`, поэтому изменения сразу попадают в интерфейс.
+    pub fn refresh_cores(&self) {
+        let fresh = detect_cores(&self.resources_dir);
+        *self.cores.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
+    }
+
+    /// Обновить один компонент. Активное ядро временно останавливается, а после
+    /// замены запускается снова (уже новой версией). При ошибке установки
+    /// возвращается рабочая версия и VPN поднимается обратно.
+    pub fn update_component_blocking(
+        &self,
+        id: crate::updates::ComponentId,
+    ) -> Result<String, String> {
+        let _op = self.lock_op();
+        let active = {
+            let inner = self.lock_inner();
+            inner.runtime.phase.is_active() || inner.runtime.sing_box.is_some()
+        };
+        if active {
+            let _ = self.stop_core_locked(true);
+        }
+        let result = crate::updates::install_component(id, &self.data_dir, &self.resources_dir);
+        self.refresh_cores();
+        if active {
+            if let Err(e) = self.start_core_locked(true) {
+                self.log("error", &format!("После обновления не удалось вернуть VPN: {e}"));
+            }
+        }
+        if result.is_ok() && self.current_settings().discord_helper {
+            match self.apply_discord_helper_blocking() {
+                Ok(msg) => self.log("info", &format!("Обновление Discord-компонента: {msg}")),
+                Err(e) => self.log(
+                    "warn",
+                    &format!("droute обновлён, но применить настройки Discord не удалось: {e}"),
+                ),
+            }
+        }
+        if let Ok(msg) = &result {
+            self.log("info", msg);
+        } else if let Err(e) = &result {
+            self.log("error", &format!("Обновление компонента: {e}"));
+        }
+        result
     }
 
     pub fn runtime_phase(&self) -> CorePhase {
@@ -464,11 +572,6 @@ impl AppState {
             enabled_rule_sets: Some(inner.enabled_rule_sets.clone()),
             domain_rules: inner.domain_rules.clone(),
             app_rules: inner.app_rules.clone(),
-            scanner: ScannerPersist {
-                hits: inner.scanner_hits.clone(),
-                last_scan_at: inner.scanner_last_scan_at,
-                scanned_connections: inner.scanner_scanned_connections,
-            },
             doctor: inner.doctor.clone(),
         }
     }
@@ -533,15 +636,17 @@ impl AppState {
             subscriptions,
             active_profile_id,
             enabled_rule_sets,
-            domain_rules: persisted.domain_rules.clone(),
+            // Записи старого автосканера больше не используются.
+            domain_rules: persisted
+                .domain_rules
+                .iter()
+                .filter(|r| r.source == RuleSource::Manual)
+                .cloned()
+                .collect(),
             app_rules: persisted.app_rules.clone(),
             imported_registry,
-            scanner_hits: persisted.scanner.hits.clone(),
-            scanner_last_scan_at: persisted.scanner.last_scan_at,
-            scanner_scanned_connections: persisted.scanner.scanned_connections,
             doctor: persisted.doctor.clone(),
             runtime: CoreRuntime::default(),
-            scanner_rt: ScannerRuntime::default(),
             rule_sets_revision: 0,
         };
         let state = Arc::new(AppState {
@@ -549,10 +654,11 @@ impl AppState {
             resources_dir: resources_dir.clone(),
             portable,
             is_admin,
-            cores: cores.clone(),
+            cores: Mutex::new(cores.clone()),
             version: paths::APP_VERSION.to_string(),
         inner: Mutex::new(inner),
         op_lock: Mutex::new(()),
+        shutdown_started: AtomicBool::new(false),
         rule_sets_cache: Mutex::new((u64::MAX, Vec::new())),
     });
         {
@@ -610,6 +716,14 @@ impl AppState {
                         &format!("Убраны осиротевшие ядра прошлого запуска: {}", killed.join(", ")),
                     );
                 }
+                let killed_helpers = crate::discord_helper::kill_orphan_helpers();
+                if killed_helpers > 0 {
+                    util::app_log(
+                        &data_dir,
+                        "warn",
+                        &format!("Убраны фоновые помощники Discord прошлого запуска: {killed_helpers}"),
+                    );
+                }
             }
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -624,29 +738,6 @@ impl AppState {
     // -----------------------------------------------------------------------
     // Снимок состояния
     // -----------------------------------------------------------------------
-
-    pub fn scanner_state_locked(&self, inner: &Inner) -> ScannerState {
-        let s = &inner.settings;
-        let auto_proxy_count = inner
-            .domain_rules
-            .iter()
-            .filter(|r| r.source == RuleSource::Scanner)
-            .count() as u32;
-        ScannerState {
-            enabled: s.scanner_enabled,
-            watching: s.scanner_enabled,
-            sensitivity: s.scanner_sensitivity,
-            error_threshold: s.scanner_error_threshold,
-            auto_add: s.scanner_auto_add,
-            last_scan_at: inner.scanner_last_scan_at,
-            hits: inner.scanner_hits.clone(),
-            auto_proxy_count,
-            scanned_connections: inner.scanner_scanned_connections,
-            flagged_count: inner.scanner_hits.len() as u32,
-            auto_added_count: inner.scanner_hits.iter().filter(|h| h.auto_added).count() as u32,
-            note: scanner::COVERAGE_NOTE.to_string(),
-        }
-    }
 
     pub fn snapshot(&self) -> AppSnapshot {
         let inner = self.lock_inner();
@@ -682,7 +773,7 @@ impl AppState {
             resources_dir: self.resources_dir.to_string_lossy().to_string(),
             portable: self.portable,
             is_admin: self.is_admin,
-            cores: self.cores.clone(),
+            cores: self.cores.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             status,
             settings: inner.settings.clone(),
             profiles: inner.profiles.iter().map(|p| p.profile.clone()).collect(),
@@ -691,7 +782,6 @@ impl AppState {
             rule_sets,
             domain_rules: inner.domain_rules.clone(),
             app_rules: inner.app_rules.clone(),
-            scanner: self.scanner_state_locked(&inner),
             doctor: inner.doctor.clone(),
         }
     }
@@ -937,7 +1027,7 @@ impl AppState {
             return Err(msg);
         }
         if settings.tun_enabled && !self.is_admin {
-            let msg = "Для TUN нужны права администратора. Перезапустите приложение от имени администратора."
+            let msg = "Для TUN нужны права администратора. Выберите TUN в приложении — ShelbyThrone сам перезапустится с правами администратора."
                 .to_string();
             self.fail_core(&msg);
             return Err(msg);
@@ -1194,6 +1284,8 @@ impl AppState {
             inner.runtime.xray_port = xray_port;
             inner.runtime.phase = CorePhase::Running;
             inner.runtime.started_at = Some(now_ms());
+            inner.runtime.health_failures = 0;
+            inner.runtime.health_probe_at = None;
             inner.runtime.system_proxy_applied = applied;
             inner.runtime.tun_active = settings.tun_enabled;
             inner.runtime.active_profile_id = profile.as_ref().map(|p| p.profile.id.clone());
@@ -1211,8 +1303,6 @@ impl AppState {
             inner.runtime.upload_rate = 0;
             inner.runtime.connections = 0;
             inner.runtime.stats_mark = None;
-            // Лог ядра перезаписан — сканер начинает с начала файла.
-            inner.scanner_rt.log_offset = None;
         }
         self.log(
             "info",
@@ -1236,8 +1326,47 @@ impl AppState {
     pub fn disconnect_blocking(&self) -> Result<(), String> {
         let _op = self.lock_op();
         let _ = self.stop_core_locked(true);
+        self.clear_auto_failover_state();
         self.log("info", "Соединение отключено пользователем");
         Ok(())
+    }
+
+    /// Ручной выбор профиля или отключение сбрасывают память автопереключения:
+    /// пользователь сам решил, куда подключаться, и возвращать его на старый
+    /// сервер без спроса нельзя.
+    pub fn clear_auto_failover_state(&self) {
+        let mut inner = self.lock_inner();
+        let rt = &mut inner.runtime;
+        rt.health_failures = 0;
+        rt.health_probe_at = None;
+        rt.last_auto_switch = None;
+        rt.auto_recovery_target = None;
+        rt.recovery_probe_at = None;
+        rt.recent_recovery = None;
+    }
+
+    /// Переключить роль профиля: основной ↔ резервный.
+    pub fn toggle_profile_primary_blocking(&self, id: &str) -> Result<bool, String> {
+        let _op = self.lock_op();
+        let (name, primary, profiles) = {
+            let mut inner = self.lock_inner();
+            let Some(pos) = inner.profiles.iter().position(|p| p.profile.id == id) else {
+                return Err("Профиль не найден. Возможно, он уже удалён.".to_string());
+            };
+            let primary = !inner.profiles[pos].profile.primary;
+            inner.profiles[pos].profile.primary = primary;
+            let name = inner.profiles[pos].profile.name.clone();
+            (name, primary, inner.profiles.clone())
+        };
+        store::save_profiles(&self.data_dir, &profiles)?;
+        self.log(
+            "info",
+            &format!(
+                "Профиль «{name}» назначен {}",
+                if primary { "основным" } else { "резервным" }
+            ),
+        );
+        Ok(primary)
     }
 
     /// Перезапуск работающего ядра с текущими настройками/правилами (для применения изменений).
@@ -1265,8 +1394,14 @@ impl AppState {
 
     /// Полная остановка (выход из приложения).
     pub fn shutdown(&self) {
+        if self.shutdown_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let _op = self.lock_op();
         let _ = self.stop_core_locked(true);
+        // SOCKS-помощник Discord живёт отдельным процессом и раньше переживал
+        // выход из ShelbyThrone. Теперь выход всегда забирает его с собой.
+        crate::discord_helper::stop_helper(&self.data_dir, &self.resources_dir);
         self.log("info", "ShelbyThrone завершает работу");
     }
 
@@ -1333,19 +1468,80 @@ impl AppState {
             &format!("Ядро {name} завершилось неожиданно; системный прокси восстановлен: {}", util::truncate_chars(&msg, 600)),
         );
         drop(_op);
-        let _ = self.try_auto_switch("ядро неожиданно завершилось");
+        let _ = self.try_auto_switch("ядро неожиданно завершилось", false);
     }
 
-    /// Попытаться переключиться на следующий профиль (сначала внутри той же подписки/группы,
-    /// если там больше одного сервера, иначе по всему списку). Вызывается только вне блокировок.
-    fn try_auto_switch(&self, reason: &str) -> bool {
-        let (enabled, profiles, active_id, was_running) = {
+    /// Порядок автопереключения: сначала основные серверы, затем резервные.
+    /// Внутри группы порядок циклический — следующий после текущего.
+    fn failover_candidates(profiles: &[ProfileInternal], active_id: &str) -> Vec<String> {
+        let Some(active) = profiles.iter().find(|p| p.profile.id == active_id) else {
+            return profiles.iter().map(|p| p.profile.id.clone()).collect();
+        };
+        let mut out = Vec::new();
+        let push = |out: &mut Vec<String>, p: &ProfileInternal| {
+            if p.profile.id != active_id {
+                out.push(p.profile.id.clone());
+            }
+        };
+        if active.profile.primary {
+            let mut passed = false;
+            for p in profiles {
+                if p.profile.id == active_id {
+                    passed = true;
+                    continue;
+                }
+                if p.profile.primary && passed {
+                    push(&mut out, p);
+                }
+            }
+            for p in profiles {
+                if p.profile.primary && p.profile.id != active_id && !out.contains(&p.profile.id) {
+                    push(&mut out, p);
+                }
+            }
+            for p in profiles {
+                if !p.profile.primary {
+                    push(&mut out, p);
+                }
+            }
+        } else {
+            for p in profiles {
+                if p.profile.primary {
+                    push(&mut out, p);
+                }
+            }
+            let mut passed = false;
+            for p in profiles {
+                if p.profile.id == active_id {
+                    passed = true;
+                    continue;
+                }
+                if !p.profile.primary && passed {
+                    push(&mut out, p);
+                }
+            }
+            for p in profiles {
+                if !p.profile.primary
+                    && p.profile.id != active_id
+                    && !out.contains(&p.profile.id)
+                {
+                    push(&mut out, p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Попытаться переключиться на следующий профиль: основные важнее
+    /// резервных, а старый сервер запоминается для возврата после оживления.
+    /// Вызывается только вне блокировок.
+    fn try_auto_switch(&self, reason: &str, respect_cooldown: bool) -> bool {
+        let (enabled, profiles, active_id) = {
             let inner = self.lock_inner();
             (
                 inner.settings.auto_switch,
                 inner.profiles.clone(),
                 inner.active_profile_id.clone(),
-                inner.runtime.phase == CorePhase::Running,
             )
         };
         if !enabled || profiles.len() < 2 {
@@ -1357,92 +1553,214 @@ impl AppState {
         let Some(active) = profiles.iter().find(|p| p.profile.id == active_id) else {
             return false;
         };
-        let same_group: Vec<&ProfileInternal> = profiles
-            .iter()
-            .filter(|p| {
-                active.profile.group_id.is_some() && p.profile.group_id == active.profile.group_id
-            })
-            .collect();
-        let order: Vec<&ProfileInternal> = if same_group.len() > 1 {
-            same_group
-        } else {
-            profiles.iter().collect()
-        };
-        if order.len() < 2 {
+        let candidates = Self::failover_candidates(&profiles, &active_id);
+        if candidates.is_empty() {
             return false;
         }
-        let idx = order
-            .iter()
-            .position(|p| p.profile.id == active_id)
-            .unwrap_or(0);
-        let next = order[(idx + 1) % order.len()];
-        let next_id = next.profile.id.clone();
-        let next_name = next.profile.name.clone();
         let old_name = active.profile.name.clone();
         {
             let mut inner = self.lock_inner();
-            if let Some(t) = inner.runtime.last_auto_switch {
-                if t.elapsed() < Duration::from_secs(25) {
-                    return false;
+            if inner.active_profile_id.as_deref() != Some(active_id.as_str()) {
+                return false;
+            }
+            if respect_cooldown {
+                if let Some(t) = inner.runtime.last_auto_switch {
+                    // Не дёргаем серверы туда-сюда на каждом тике, но 10 секунд
+                    // вместо прежних пяти минут — достаточный зазор.
+                    if t.elapsed() < AUTO_SWITCH_COOLDOWN {
+                        return false;
+                    }
                 }
             }
-            inner.runtime.last_auto_switch = Some(Instant::now());
+            let now = Instant::now();
+            inner.runtime.last_auto_switch = Some(now);
             inner.runtime.health_failures = 0;
+            inner.runtime.health_probe_at = Some(now);
+            // Первый оборвавшийся сервер — цель возврата. Если затем упадёт
+            // и резервный, цель не меняется: ждём именно исходный основной.
+            if inner.runtime.auto_recovery_target.is_none() {
+                inner.runtime.auto_recovery_target = Some(active_id.clone());
+            }
+            inner.runtime.recovery_probe_at = Some(now + RECOVERY_PROBE_INTERVAL);
         }
-        self.log(
-            "warn",
-            &format!(
-                "Автопереключение ({reason}): профиль «{old_name}» заменён на «{next_name}»"
-            ),
-        );
-        if let Err(e) = self.set_active_profile_blocking(Some(next_id)) {
-            self.log("error", &format!("Автопереключение не удалось: {e}"));
-            return false;
-        }
-        if !was_running {
+        // Если первый кандидат не поднялся, пробуем следующий по приоритету,
+        // а не оставляем пользователя с мёртвым ядром. Это важно для быстрого
+        // перебора резервных серверов.
+        let mut last_error: Option<String> = None;
+        for next_id in candidates {
+            let next_name = profiles
+                .iter()
+                .find(|p| p.profile.id == next_id)
+                .map(|p| p.profile.name.clone())
+                .unwrap_or_else(|| next_id.clone());
+            self.log(
+                "warn",
+                &format!(
+                    "Автопереключение ({reason}): профиль «{old_name}» заменён на «{next_name}»"
+                ),
+            );
+            let select_error = self.set_active_profile_blocking(Some(next_id.clone())).err();
+            if let Some(e) = &select_error {
+                self.log(
+                    "error",
+                    &format!("Автопереключение на «{next_name}» не удалось: {e}"),
+                );
+                last_error = Some(e.clone());
+            }
+            let running = self.lock_inner().runtime.phase == CorePhase::Running;
+            if running {
+                return true;
+            }
             if let Err(e) = self.connect_blocking() {
                 self.log(
                     "error",
                     &format!("Автопереключение: не удалось подключиться к «{next_name}»: {e}"),
                 );
+                last_error = Some(e);
+            } else {
+                return true;
+            }
+        }
+        if let Some(e) = last_error {
+            self.log(
+                "error",
+                &format!("Автопереключение не удалось ни для одного сервера: {e}"),
+            );
+        }
+        false
+    }
+
+    /// Раз в несколько секунд проверять, ожил ли оборвавшийся сервер, и сразу
+    /// возвращаться на него, даже если сейчас работает резервный.
+    fn try_recover_previous_blocking(&self) -> bool {
+        let (target_id, active_id, server, port) = {
+            let mut inner = self.lock_inner();
+            if inner.runtime.phase != CorePhase::Running
+                || !inner.settings.auto_switch
+                || inner.settings.mode == RouteMode::Direct
+            {
                 return false;
             }
+            let Some(target_id) = inner.runtime.auto_recovery_target.clone() else {
+                return false;
+            };
+            let Some(active_id) = inner.runtime.active_profile_id.clone() else {
+                return false;
+            };
+            if active_id == target_id {
+                inner.runtime.auto_recovery_target = None;
+                inner.runtime.recovery_probe_at = None;
+                return false;
+            }
+            let Some(target) = inner.profiles.iter().find(|p| p.profile.id == target_id) else {
+                inner.runtime.auto_recovery_target = None;
+                inner.runtime.recovery_probe_at = None;
+                return false;
+            };
+            let target_server = target.profile.server.clone();
+            let target_port = target.profile.port;
+            let now = Instant::now();
+            // Если этот же сервер уже «оживал», но снова сломался, не
+            // переключаемся туда каждые пять секунд: ждём минуту стабильности.
+            if let Some((id, at)) = &inner.runtime.recent_recovery {
+                if id == &target_id && at.elapsed() < RECOVERY_RETRY_AFTER_BOUNCE {
+                    let until = *at + RECOVERY_RETRY_AFTER_BOUNCE;
+                    if inner.runtime.recovery_probe_at.map(|t| t < until).unwrap_or(true) {
+                        inner.runtime.recovery_probe_at = Some(until);
+                    }
+                    return false;
+                }
+            }
+            if let Some(t) = inner.runtime.recovery_probe_at {
+                if now < t {
+                    return false;
+                }
+            }
+            // Отметим начало пробы сразу, чтобы следующий тик не запустил её
+            // параллельно. Следующая попытка — через интервал восстановления.
+            inner.runtime.recovery_probe_at = Some(now + RECOVERY_PROBE_INTERVAL);
+            (target_id, active_id, target_server, target_port)
+        };
+        let alive = util::tcp_connect(&server, port, Duration::from_millis(1800)).0;
+        if !alive {
+            return false;
+        }
+        // Пока пробовали порт, пользователь мог вручную выбрать другой профиль.
+        {
+            let inner = self.lock_inner();
+            if inner.runtime.phase != CorePhase::Running
+                || !inner.settings.auto_switch
+                || inner.runtime.active_profile_id.as_deref() != Some(active_id.as_str())
+                || inner.active_profile_id.as_deref() != Some(active_id.as_str())
+            {
+                return false;
+            }
+        }
+        let target_name = {
+            let inner = self.lock_inner();
+            inner
+                .profiles
+                .iter()
+                .find(|p| p.profile.id == target_id)
+                .map(|p| p.profile.name.clone())
+                .unwrap_or_else(|| target_id.clone())
+        };
+        self.log(
+            "info",
+            &format!("Сервер «{target_name}» снова отвечает — возвращаю его основным"),
+        );
+        if let Err(e) = self.set_active_profile_blocking(Some(target_id.clone())) {
+            self.log("error", &format!("Не удалось вернуться на «{target_name}»: {e}"));
+            // Порт открыт, но полноценно подняться не удалось. Не оставляем
+            // человека с ошибкой: уходим обратно на резервный и не пробуем этот
+            // же «оживший» сервер снова целую минуту.
+            {
+                let mut inner = self.lock_inner();
+                inner.runtime.recent_recovery = Some((target_id, Instant::now()));
+                inner.runtime.recovery_probe_at = Some(
+                    Instant::now() + RECOVERY_RETRY_AFTER_BOUNCE,
+                );
+            }
+            let _ = self.try_auto_switch("не удалось вернуться на основной сервер", false);
+            return false;
+        }
+        {
+            let mut inner = self.lock_inner();
+            inner.runtime.auto_recovery_target = None;
+            inner.runtime.recovery_probe_at = None;
+            inner.runtime.last_auto_switch = Some(Instant::now());
+            inner.runtime.health_probe_at = Some(Instant::now());
+            inner.runtime.recent_recovery = Some((target_id, Instant::now()));
         }
         true
     }
 
-    /// Периодическая проверка доступности текущего TCP-сервера (раз в ~15 с). После трёх
-    /// неудач подряд запускает автопереключение. UDP-протоколы (Hysteria/TUIC/WireGuard)
-    /// проверяются только по факту падения процесса ядра.
-    /// Пинг до фактического выхода через VPN (HTTP 204 через локальный mixed-прокси).
+    /// Проверка доступности текущего TCP-сервера раз в две секунды. Четыре
+    /// неудачи подряд (примерно 6–8 секунд) запускают автопереключение.
+    /// UDP-протоколы (Hysteria/TUIC/WireGuard) проверяются по падению процесса.
+    /// Пинг до фактического выхода — маленький HTTP-запрос без TLS через VPN.
     fn exit_ping_blocking(port: u16) -> Option<u64> {
-        let proxy = format!("http://127.0.0.1:{port}");
-        let start = Instant::now();
-        let ok = http::get_via_proxy(
-            "https://www.gstatic.com/generate_204",
-            &proxy,
-            Duration::from_secs(4),
-        )
-        .map(|r| r.status == 204 || r.status == 200)
-        .unwrap_or(false);
-        if ok {
-            Some(start.elapsed().as_millis() as u64)
-        } else {
-            None
-        }
+        crate::latency::proxy_http_ping_rtt(port, Duration::from_secs(2)).ok()
     }
 
     fn health_probe_tick(&self) {
-        let (proxy_url, auto_switch, profile_count) = {
+        // Сначала проверяем, не ожил ли сервер, с которого мы ушли.
+        if self.try_recover_previous_blocking() {
+            return;
+        }
+        let (proxy_url, auto_switch, profile_count, active_id) = {
             let mut inner = self.lock_inner();
             if inner.runtime.phase != CorePhase::Running
                 || inner.settings.mode == RouteMode::Direct
             {
                 return;
             }
+            let Some(active_id) = inner.active_profile_id.clone() else {
+                return;
+            };
             let now = Instant::now();
             if let Some(t) = inner.runtime.health_probe_at {
-                if now.duration_since(t) < Duration::from_secs(12) {
+                if now.duration_since(t) < HEALTH_PROBE_INTERVAL {
                     return;
                 }
             }
@@ -1451,33 +1769,42 @@ impl AppState {
                 inner.settings.mixed_port,
                 inner.settings.auto_switch,
                 inner.profiles.len(),
+                active_id,
             )
         };
-        // Проверяем не просто TCP-порт сервера, а реальный выход в интернет через
-        // текущий туннель. Правило для этих доменов всегда отправляет запрос в proxy.
-        let started = Instant::now();
-        let ok = Self::exit_ping_blocking(proxy_url).is_some();
-        let ms = started.elapsed().as_millis() as u64;
+        // Проверяем реальный HTTP-выход через текущий туннель, а не только
+        // мгновенный ответ локального SOCKS5-порта.
+        let measured = Self::exit_ping_blocking(proxy_url);
+        let ok = measured.is_some();
+        let ms = measured.unwrap_or(0);
         let now = now_ms();
         let mut save_profiles = false;
         let failures = {
             let mut inner = self.lock_inner();
-            if inner.runtime.phase != CorePhase::Running {
+            if inner.runtime.phase != CorePhase::Running
+                || inner.active_profile_id.as_deref() != Some(active_id.as_str())
+            {
                 return;
             }
             if ok {
-                if let Some(active_id) = inner.active_profile_id.clone() {
-                    if let Some(p) = inner.profiles.iter_mut().find(|p| p.profile.id == active_id) {
-                        p.profile.latency_ms = Some(ms);
-                        p.profile.tested_at = Some(now);
-                        save_profiles = true;
-                    }
+                if let Some(p) = inner.profiles.iter_mut().find(|p| p.profile.id == active_id) {
+                    p.profile.latency_ms = Some(ms);
+                    p.profile.tested_at = Some(now);
+                    save_profiles = true;
                 }
                 inner.runtime.health_failures = 0;
                 0
             } else {
                 inner.runtime.health_failures = inner.runtime.health_failures.saturating_add(1);
-                inner.runtime.health_failures
+                let failures = inner.runtime.health_failures;
+                if failures >= HEALTH_FAILURE_THRESHOLD {
+                    if let Some(p) = inner.profiles.iter_mut().find(|p| p.profile.id == active_id) {
+                        p.profile.latency_ms = None;
+                        p.profile.tested_at = Some(now);
+                        save_profiles = true;
+                    }
+                }
+                failures
             }
         };
         if save_profiles {
@@ -1487,12 +1814,12 @@ impl AppState {
             };
             let _ = store::save_profiles(&self.data_dir, &profiles);
         }
-        if auto_switch && profile_count >= 2 && failures >= 2 {
+        if auto_switch && profile_count >= 2 && failures >= HEALTH_FAILURE_THRESHOLD {
             self.log(
                 "warn",
                 "Через текущий сервер нет выхода в интернет — пробую автопереключение",
             );
-            let _ = self.try_auto_switch("сервер перестал отвечать");
+            let _ = self.try_auto_switch("сервер перестал отвечать", true);
         }
     }
 
@@ -1721,43 +2048,45 @@ impl AppState {
             return;
         }
         let url = format!("http://127.0.0.1:{clash_port}/connections");
-        let resp = match http::get(&url, Duration::from_millis(800), None) {
-            Ok(r) if r.status == 200 => r,
-            _ => return,
-        };
-        let v: Value = match serde_json::from_str(&resp.body) {
-            Ok(v) => v,
-            Err(_) => return,
-        };
-        let dl = v.get("downloadTotal").and_then(|x| x.as_u64()).unwrap_or(0);
-        let ul = v.get("uploadTotal").and_then(|x| x.as_u64()).unwrap_or(0);
-        let conns = v.get("connections").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0) as u32;
-        let now = Instant::now();
-        let mut inner = self.lock_inner();
-        if inner.runtime.phase != CorePhase::Running {
-            return;
-        }
-        let rt = &mut inner.runtime;
-        if let Some((mark, pdl, pul)) = rt.stats_mark {
-            let dt = now.duration_since(mark).as_secs_f64();
-            if dt > 0.05 {
-                if dl >= pdl {
-                    rt.download_rate = ((dl - pdl) as f64 / dt) as u64;
-                } else {
-                    rt.download_rate = 0;
+        let stats = http::get(&url, Duration::from_millis(800), None)
+            .ok()
+            .filter(|r| r.status == 200)
+            .and_then(|r| serde_json::from_str::<Value>(&r.body).ok());
+        // Ошибка Clash API не должна выключать контроль живости и
+        // автопереключение: иначе зависший API оставляет мёртвый VPN.
+        if let Some(v) = stats {
+            let dl = v.get("downloadTotal").and_then(|x| x.as_u64()).unwrap_or(0);
+            let ul = v.get("uploadTotal").and_then(|x| x.as_u64()).unwrap_or(0);
+            let conns = v
+                .get("connections")
+                .and_then(|x| x.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0) as u32;
+            let now = Instant::now();
+            let mut inner = self.lock_inner();
+            if inner.runtime.phase == CorePhase::Running {
+                let rt = &mut inner.runtime;
+                if let Some((mark, pdl, pul)) = rt.stats_mark {
+                    let dt = now.duration_since(mark).as_secs_f64();
+                    if dt > 0.05 {
+                        if dl >= pdl {
+                            rt.download_rate = ((dl - pdl) as f64 / dt) as u64;
+                        } else {
+                            rt.download_rate = 0;
+                        }
+                        if ul >= pul {
+                            rt.upload_rate = ((ul - pul) as f64 / dt) as u64;
+                        } else {
+                            rt.upload_rate = 0;
+                        }
+                    }
                 }
-                if ul >= pul {
-                    rt.upload_rate = ((ul - pul) as f64 / dt) as u64;
-                } else {
-                    rt.upload_rate = 0;
-                }
+                rt.stats_mark = Some((now, dl, ul));
+                rt.download_total = dl;
+                rt.upload_total = ul;
+                rt.connections = conns;
             }
         }
-        rt.stats_mark = Some((now, dl, ul));
-        rt.download_total = dl;
-        rt.upload_total = ul;
-        rt.connections = conns;
-        drop(inner);
         self.health_probe_tick();
     }
 
@@ -1768,10 +2097,7 @@ impl AppState {
     pub fn update_settings(&self, new_settings: Settings) -> Result<(), String> {
         new_settings.validate()?;
         if new_settings.tun_enabled && !self.is_admin {
-            return Err(
-                "Для TUN нужны права администратора. Перезапустите приложение от имени администратора."
-                    .to_string(),
-            );
+            return Err("Для TUN нужны права администратора.".to_string());
         }
         let _op = self.lock_op();
         let prev_discord_helper = self.current_settings().discord_helper;
@@ -1791,10 +2117,20 @@ impl AppState {
                 || old.tun_enabled != new_settings.tun_enabled
                 || old.tun_stack != new_settings.tun_stack
                 || old.allow_lan != new_settings.allow_lan
-                || old.log_level != new_settings.log_level;
+                || old.log_level != new_settings.log_level
+                || old.discord_helper != new_settings.discord_helper;
             proxy_changed = old.system_proxy != new_settings.system_proxy;
             launch_changed = old.launch_at_login != new_settings.launch_at_login;
             was_active = inner.runtime.phase.is_active() || inner.runtime.sing_box.is_some();
+            if old.auto_switch != new_settings.auto_switch {
+                let rt = &mut inner.runtime;
+                rt.health_failures = 0;
+                rt.health_probe_at = None;
+                rt.auto_recovery_target = None;
+                rt.recovery_probe_at = None;
+                rt.recent_recovery = None;
+                rt.last_auto_switch = None;
+            }
             inner.settings = new_settings.clone();
             self.save_settings_locked(&inner)?;
         }
@@ -2218,18 +2554,24 @@ impl AppState {
         };
 
         let mut inner = self.lock_inner();
-        // Сохраняем замеры задержки для профилей с теми же id.
-        let mut old_latency: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
+        // Сохраняем замеры задержки и роль «основной / резервный» для профилей
+        // с теми же стабильными id — обновление подписки не должно их сбрасывать.
+        let mut old_latency: HashMap<String, (Option<u64>, Option<u64>, bool)> = HashMap::new();
         for old in inner.profiles.iter() {
             old_latency.insert(
                 old.profile.id.clone(),
-                (old.profile.latency_ms, old.profile.tested_at),
+                (
+                    old.profile.latency_ms,
+                    old.profile.tested_at,
+                    old.profile.primary,
+                ),
             );
         }
         for p in new_profiles.iter_mut() {
-            if let Some((lat, tested)) = old_latency.get(&p.profile.id) {
+            if let Some((lat, tested, primary)) = old_latency.get(&p.profile.id) {
                 p.profile.latency_ms = *lat;
                 p.profile.tested_at = *tested;
+                p.profile.primary = *primary;
             }
         }
         let imported = new_profiles.len() as u32;
@@ -2811,198 +3153,7 @@ impl AppState {
         Ok(())
     }
 
-    // -----------------------------------------------------------------------
-    // Сканер
-    // -----------------------------------------------------------------------
-
-    pub fn set_scanner_enabled_blocking(&self, enabled: bool) -> Result<(), String> {
-        {
-            let mut inner = self.lock_inner();
-            inner.settings.scanner_enabled = enabled;
-            self.save_settings_locked(&inner)?;
-            if !enabled {
-                inner.scanner_rt.reset_transient();
-            }
-        }
-        self.log(
-            "info",
-            if enabled {
-                "Автосканер включён"
-            } else {
-                "Автосканер выключен — фоновый анализ остановлен"
-            },
-        );
-        Ok(())
-    }
-
-    pub fn clear_scanner_auto_blocking(&self) -> Result<(), String> {
-        let _op = self.lock_op();
-        let mut active = false;
-        {
-            let mut inner = self.lock_inner();
-            let before = inner.domain_rules.len();
-            inner.domain_rules.retain(|r| r.source != RuleSource::Scanner);
-            let removed = before - inner.domain_rules.len();
-            for h in inner.scanner_hits.iter_mut() {
-                h.auto_added = false;
-            }
-            self.save_state_locked(&inner)?;
-            active = inner.runtime.phase.is_active() || inner.runtime.sing_box.is_some();
-            self.log(
-                "info",
-                &format!("Очищены авто-правила сканера: удалено {removed}"),
-            );
-        }
-        if active {
-            let _ = self.restart_core_assume_locked();
-        }
-        Ok(())
-    }
-
-    /// «Проверить сейчас»: быстрая ручная проверка активных вкладок/приложений и DNS-кэша.
-    /// Работает и при выключенном автосканере; правила не меняет.
-    pub fn scanner_check_now_blocking(&self) -> Result<(usize, usize), String> {
-        scanner::check_now(self)
-    }
-
-    /// «Добавить всё в VPN»: одним действием применяет все неприменённые находки сканера.
-    /// Если находка входит в готовый `.srs`, включает этот список вместо одиночного правила.
-    /// Ядро перезапускается не более одного раза.
-    pub fn scanner_apply_findings_blocking(&self) -> Result<String, String> {
-        let _op = self.lock_op();
-        let (mode, enabled, pending) = {
-            let inner = self.lock_inner();
-            (
-                inner.settings.mode,
-                inner.enabled_rule_sets.clone(),
-                inner
-                    .scanner_hits
-                    .iter()
-                    .filter(|h| !h.auto_added)
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        };
-        if pending.is_empty() {
-            return Ok("Новых находок нет. Сначала нажмите «Проверить сейчас».".to_string());
-        }
-        // Индекс готовых списков нужен только в режиме «Только выбранное — в VPN»:
-        // именно там включённый список отправляет трафик в proxy.
-        let matcher = if mode == RouteMode::Selected {
-            Some(RuleSetMatcher::build(&self.data_dir, &self.resources_dir, &enabled))
-        } else {
-            None
-        };
-        let mut added_rules = 0usize;
-        let mut enabled_lists: Vec<String> = Vec::new();
-        let mut covered_by_lists = 0usize;
-        let mut changed = false;
-        let active;
-        {
-            let mut inner = self.lock_inner();
-            let hits = inner.scanner_hits.clone();
-            for h in hits.iter().filter(|h| !h.auto_added) {
-                let already_rule = inner.domain_rules.iter().any(|r| {
-                    r.source == RuleSource::Scanner && r.value.eq_ignore_ascii_case(&h.target)
-                });
-                if !already_rule {
-                    let mut handled_by_list = false;
-                    if let Some(m) = &matcher {
-                        let matches = m.matches(&h.target, &h.kind);
-                        if matches
-                            .iter()
-                            .any(|l| inner.enabled_rule_sets.iter().any(|id| id == &l.id))
-                        {
-                            covered_by_lists += 1;
-                            handled_by_list = true;
-                        } else if let Some(list) = matches.first() {
-                            inner.enabled_rule_sets.push(list.id.clone());
-                            enabled_lists.push(list.name.clone());
-                            covered_by_lists += 1;
-                            handled_by_list = true;
-                            self.log(
-                                "info",
-                                &format!(
-                                    "Сканер: для {} включён готовый список «{}»",
-                                    h.target, list.name
-                                ),
-                            );
-                        }
-                    }
-                    if !handled_by_list
-                        && scanner::add_scanner_rule(&mut inner, &h.target, &h.kind, &h.reason)
-                    {
-                        added_rules += 1;
-                    }
-                }
-                let has_rule = inner.domain_rules.iter().any(|r| {
-                    r.source == RuleSource::Scanner && r.value.eq_ignore_ascii_case(&h.target)
-                });
-                let has_list = matcher
-                    .as_ref()
-                    .map(|m| {
-                        m.matches(&h.target, &h.kind)
-                            .iter()
-                            .any(|l| inner.enabled_rule_sets.iter().any(|id| id == &l.id))
-                    })
-                    .unwrap_or(false);
-                if has_rule || has_list {
-                    if let Some(hit) = inner.scanner_hits.iter_mut().find(|x| x.id == h.id) {
-                        if !hit.auto_added {
-                            hit.auto_added = true;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            if added_rules > 0 || !enabled_lists.is_empty() {
-                changed = true;
-            }
-            if changed {
-                self.save_state_locked(&inner)?;
-            }
-            active = inner.runtime.phase.is_active() || inner.runtime.sing_box.is_some();
-        }
-        let mut msg = format!(
-            "Обработано находок: {}",
-            pending.len().saturating_sub(
-                pending
-                    .iter()
-                    .filter(|h| h.auto_added)
-                    .count()
-            )
-        );
-        let mut details: Vec<String> = Vec::new();
-        if added_rules > 0 {
-            details.push(format!("добавлено отдельных правил: {added_rules}"));
-        }
-        if !enabled_lists.is_empty() {
-            details.push(format!("включено готовых списков: {}", enabled_lists.len()));
-        }
-        if covered_by_lists > 0 {
-            details.push(format!("покрыто списками: {covered_by_lists}"));
-        }
-        if !details.is_empty() {
-            msg.push_str(". ");
-            msg.push_str(&details.join(", "));
-        }
-        msg.push('.');
-        if !enabled_lists.is_empty() {
-            msg.push_str(&format!(" Включены: {}.", enabled_lists.join(", ")));
-        }
-        if active && changed {
-            match self.restart_core_assume_locked() {
-                Ok(()) => msg.push_str(" VPN перезапущен один раз с новыми правилами."),
-                Err(e) => msg.push_str(&format!(" Правила сохранены, но ядро не перезапустилось: {e}")),
-            }
-        } else if changed {
-            msg.push_str(" Правила сохранены и применятся при следующем подключении.");
-        }
-        self.log("info", &format!("Сканер: {msg}"));
-        Ok(msg)
-    }
-
-    /// Обновить встроенные глобальные списки: `forkop-lists` и `allow-domains`.
+    /// Обновить встроенные публичные списки: `forkop-lists` и `allow-domains`.
     /// Скачивает `.srs`, сверяет sha256 из метаданных релиза и подменяет файлы только после
     /// успешной загрузки всех списков. Ядро перезапускается не более одного раза.
     pub fn update_forkop_lists_blocking(&self) -> Result<String, String> {
@@ -3016,7 +3167,7 @@ impl AppState {
                 .collect()
         };
         if lists.is_empty() {
-            return Err("Встроенные глобальные списки не найдены.".to_string());
+            return Err("Встроенные публичные списки не найдены.".to_string());
         }
         let sources = [
             ("forkop-lists", "https://api.github.com/repos/ushan0v/forkop-lists/releases/latest"),
@@ -3091,7 +3242,7 @@ impl AppState {
             updated_sources.push((source.to_string(), tag));
         }
         if downloads.is_empty() {
-            return Err("Не найдено подходящих глобальных списков для обновления.".to_string());
+            return Err("Не найдено подходящих публичных списков для обновления.".to_string());
         }
         for (file_name, path, bytes) in &downloads {
             util::write_bytes(path, bytes)
@@ -3115,7 +3266,7 @@ impl AppState {
             inner.runtime.phase.is_active() || inner.runtime.sing_box.is_some()
         };
         let mut msg = format!(
-            "Глобальные списки обновлены ({} шт.): {}.",
+            "Публичные списки обновлены ({} шт.): {}.",
             downloads.len(),
             updated_sources
                 .iter()
@@ -3207,8 +3358,6 @@ impl AppState {
             return Err("Неподдерживаемый формат резервной копии.".to_string());
         }
         bundle.settings.validate()?;
-        bundle.settings.scanner_enabled = false;
-        bundle.settings.scanner_auto_add = false;
         if bundle.settings.tun_enabled && !self.is_admin {
             bundle.settings.tun_enabled = false;
             bundle.settings.system_proxy = true;
@@ -3280,8 +3429,6 @@ impl AppState {
             store::save_imported_registry(&self.data_dir, &inner.imported_registry)?;
             self.save_settings_locked(&inner)?;
             self.save_state_locked(&inner)?;
-            inner.scanner_hits.clear();
-            inner.scanner_rt.reset_transient();
         }
         if let Ok(exe) = std::env::current_exe() {
             let _ = crate::autostart::apply(bundle.settings.launch_at_login, &exe);
@@ -3322,4 +3469,81 @@ pub fn ip_is_public(ip_str: &str) -> bool {
         .parse::<std::net::IpAddr>()
         .map(|ip| public_ip(&ip))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod failover_tests {
+    use super::*;
+
+    fn profile(id: &str, primary: bool) -> ProfileInternal {
+        let mut p = ProfileInternal::new(
+            id.to_string(),
+            id.to_string(),
+            "example.com".to_string(),
+            443,
+            NodeConfig::default(),
+            ProfileSource::Manual,
+            None,
+            None,
+        );
+        p.profile.primary = primary;
+        p
+    }
+
+    #[test]
+    fn primary_servers_are_tried_before_reserves() {
+        let profiles = vec![
+            profile("primary-1", true),
+            profile("reserve-1", false),
+            profile("primary-2", true),
+            profile("reserve-2", false),
+        ];
+        assert_eq!(
+            AppState::failover_candidates(&profiles, "primary-1"),
+            vec!["primary-2", "reserve-1", "reserve-2"]
+        );
+        assert_eq!(
+            AppState::failover_candidates(&profiles, "primary-2"),
+            vec!["primary-1", "reserve-1", "reserve-2"]
+        );
+    }
+
+    #[test]
+    fn reserve_failure_prefers_any_primary_over_another_reserve() {
+        let profiles = vec![
+            profile("primary-1", true),
+            profile("primary-2", true),
+            profile("reserve-1", false),
+            profile("reserve-2", false),
+        ];
+        assert_eq!(
+            AppState::failover_candidates(&profiles, "reserve-1"),
+            vec!["primary-1", "primary-2", "reserve-2"]
+        );
+    }
+
+    #[test]
+    fn single_active_profile_has_no_candidates() {
+        let profiles = vec![profile("only", true)];
+        assert!(AppState::failover_candidates(&profiles, "only").is_empty());
+    }
+
+    #[test]
+    fn primary_fails_over_to_reserve_and_reserve_points_back_to_primary() {
+        // Пользовательская схема: основной → резервный при обрыве,
+        // резервный → основной, пока основной недоступен.
+        let profiles = vec![
+            profile("main", true),
+            profile("backup-1", false),
+            profile("backup-2", false),
+        ];
+        assert_eq!(
+            AppState::failover_candidates(&profiles, "main"),
+            vec!["backup-1", "backup-2"]
+        );
+        assert_eq!(
+            AppState::failover_candidates(&profiles, "backup-1"),
+            vec!["main", "backup-2"]
+        );
+    }
 }

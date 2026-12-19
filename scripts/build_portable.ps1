@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Основной скрипт финальной сборки (Windows PowerShell 5.1 / PowerShell 7).
-    Клиент — нативный Rust (eframe/egui), frontend/npm больше не используются.
+    Клиент — нативный Rust + Slint (декларативный UI в native/ui), frontend/npm больше не используются.
     Шаги:
       1. Rust: cargo build --release в исключительно папке native\
          (cargo ищется в PATH и в %USERPROFILE%\.cargo\bin). При сетевой ошибке загрузки
@@ -138,9 +138,14 @@ function Invoke-Process {
     $p.StartInfo = $psi
     [void]$p.Start()
     try {
-        $stdout = $p.StandardOutput.ReadToEnd()
-        $stderr = $p.StandardError.ReadToEnd()
+        # Читаем оба потока одновременно. Последовательное ReadToEnd stdout,
+        # а затем stderr зависает, как только cargo заполняет буфер stderr
+        # прогресс-строками сборки (около 4 КБ).
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
         $p.WaitForExit()
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
         $code = $p.ExitCode
     } finally {
         $p.Dispose()
@@ -332,9 +337,11 @@ if (Test-Path -LiteralPath $exeSrc) {
 $resourcesDir = Join-Path $SourceDir 'resources'
 $coresSrc = Join-Path $resourcesDir 'cores'
 $rulesSrc = Join-Path $resourcesDir 'rulesets'
+$drouteSrc = Join-Path $resourcesDir 'droute'
 $outResources = Join-Path $OutputDir 'resources'
 $outCores = Join-Path $outResources 'cores'
 $outRules = Join-Path $outResources 'rulesets'
+$outDroute = Join-Path $outResources 'droute'
 New-Item -ItemType Directory -Force -Path $outResources | Out-Null
 
 if (-not (Copy-DirContents $coresSrc $outCores 'resources\cores')) {
@@ -349,6 +356,9 @@ if (Test-Path -LiteralPath $helperSrc -PathType Leaf) {
 }
 if (-not (Copy-DirContents $rulesSrc $outRules 'resources\rulesets')) {
     Write-Warn2 "В исходниках отсутствует $rulesSrc (правила не скопированы)."
+}
+if (-not (Copy-DirContents $drouteSrc $outDroute 'resources\droute')) {
+    Write-Warn2 "В исходниках отсутствует $drouteSrc (droute не скопирован)."
 }
 
 # Чистим устаревшие .srs в портативной папке (которых нет в registry.json).
@@ -458,6 +468,8 @@ $required = @(
     @{ Label = 'resources\cores\xray.exe'; Path = (Join-Path $outCores 'xray.exe') },
     @{ Label = 'resources\cores\discord-helper.exe'; Path = (Join-Path $outCores 'discord-helper.exe') },
     @{ Label = 'resources\cores\wintun.dll'; Path = (Join-Path $outCores 'wintun.dll') },
+    @{ Label = 'resources\droute\electron\droute.exe'; Path = (Join-Path $outDroute 'electron\droute.exe') },
+    @{ Label = 'resources\droute\phoenix\droute.exe'; Path = (Join-Path $outDroute 'phoenix\droute.exe') },
     @{ Label = 'resources\rulesets\registry.json'; Path = (Join-Path $outRules 'registry.json') },
     @{ Label = 'resources\rulesets\steam-workshop.srs'; Path = (Join-Path $outRules 'steam-workshop.srs') },
     @{ Label = 'resources\rulesets\cloudflare-basic.srs'; Path = (Join-Path $outRules 'cloudflare-basic.srs') },

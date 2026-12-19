@@ -1,11 +1,11 @@
 [package]
 name = "shelbythrone"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "ShelbyThrone — нативный VPN-клиент для Windows на Rust (egui) с ядрами sing-box и Xray"
+description = "ShelbyThrone — нативный VPN-клиент для Windows на Rust + Slint с ядрами sing-box и Xray"
 authors = ["ShelbyThrone"]
 license = "GPL-3.0-or-later"
-rust-version = "1.85"
+rust-version = "1.95"
 
 [lib]
 name = "shelbythrone_lib"
@@ -20,13 +20,9 @@ name = "discord-helper"
 path = "src/bin/discord_helper.rs"
 
 [dependencies]
-# Нативный GUI: egui/eframe (OpenGL), без WebView и без JavaScript.
-# clipboard обязателен для Ctrl+C/Ctrl+V в текстовых полях (по умолчанию он входит в
-# default-features eframe, которые здесь отключены ради glow-рендерера без лишних зависимостей).
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
-# Включает NotoEmoji в стандартный fallback egui: без этого флаги-эмодзи не рисуются
-# (eframe не пробрасывает фичу monochrome_emoji_fonts).
-egui = { version = "0.38", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+# Нативный GUI: Slint (femtovg/OpenGL), без WebView и без JavaScript.
+# «Станция» рисуется декларативно из ui/main.slint; действия и бизнес-логика — в Rust.
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-18"] }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 tray-icon = "0.28"
 # Ядро
@@ -38,10 +34,14 @@ url = "2"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
-regex = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rfd = "0.15"
 winreg = "0.52"
 ureq = { version = "2.12", default-features = false, features = ["native-tls", "gzip"] }
+regex = "1"
+
+[build-dependencies]
+slint-build = "1.19.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -51,10 +51,15 @@ windows-sys = { version = "0.59", features = [
   "Win32_NetworkManagement_IpHelper",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
+  "Win32_Storage_FileSystem",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# Только для примеров/тестов: офскрин-рендер интерфейса в PNG без открытия окна.
+i-slint-backend-testing = { version = "1.19.1", features = ["renderer-software"] }
 
 [profile.release]
 opt-level = 2

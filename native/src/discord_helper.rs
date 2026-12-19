@@ -208,25 +208,68 @@ fn helper_pid(data_dir: &Path) -> Option<u32> {
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 
-fn process_is_our_helper(pid: u32) -> bool {
+fn normalized_process_path(path: &str) -> String {
+    path.replace('/', "\\")
+        .trim_start_matches(r"\\?\")
+        .to_lowercase()
+}
+
+fn expected_helper_path(resources_dir: &Path) -> String {
+    let expected = resources_dir.join("cores").join("discord-helper.exe");
+    let expected = expected.canonicalize().unwrap_or(expected);
+    normalized_process_path(&expected.to_string_lossy())
+}
+
+fn process_is_our_helper(pid: u32, resources_dir: &Path) -> bool {
+    let expected = expected_helper_path(resources_dir);
     crate::win::process_path(pid)
-        .map(|p| {
-            let lower = p.replace('/', "\\").to_lowercase();
-            (lower.ends_with("sing-box.exe") || lower.ends_with("discord-helper.exe"))
-                && (lower.contains("\\resources\\cores\\") || lower.contains("\\cores\\"))
-        })
+        .map(|p| normalized_process_path(&p) == expected)
         .unwrap_or(false)
 }
 
 /// Остановить фоновый SOCKS-помощник по PID-файлу.
-pub fn stop_helper(data_dir: &Path) {
+pub fn stop_helper(data_dir: &Path, resources_dir: &Path) {
     if let Some(pid) = helper_pid(data_dir) {
-        if process_is_our_helper(pid) {
+        if process_is_our_helper(pid, resources_dir) {
+            let _ = crate::win::terminate_pid(pid);
+        }
+    }
+    // PID-файл мог быть уже удалён. Добиваем только процесс, запущенный из
+    // ресурсов именно этого экземпляра ShelbyThrone (не из соседней копии).
+    let expected = expected_helper_path(resources_dir);
+    for pid in crate::win::process_ids_named("discord-helper.exe") {
+        if pid != std::process::id()
+            && crate::win::process_path(pid)
+                .map(|p| normalized_process_path(&p) == expected)
+                .unwrap_or(false)
+        {
             let _ = crate::win::terminate_pid(pid);
         }
     }
     let _ = fs::remove_file(pid_path(data_dir));
     let _ = fs::remove_file(args_path(data_dir));
+}
+
+/// Убрать помощники, оставшиеся от аварийно завершившейся копии приложения.
+/// Вызывается только когда других экземпляров ShelbyThrone уже нет.
+pub fn kill_orphan_helpers() -> usize {
+    let mut killed = 0usize;
+    let me = std::process::id();
+    for pid in crate::win::process_ids_named("discord-helper.exe") {
+        if pid == me {
+            continue;
+        }
+        let Some(path) = crate::win::process_path(pid) else {
+            continue;
+        };
+        let lower = path.replace('/', "\\").to_lowercase();
+        if lower.contains("\\shelbythrone") && lower.ends_with("\\cores\\discord-helper.exe") {
+            if crate::win::terminate_pid(pid) {
+                killed += 1;
+            }
+        }
+    }
+    killed
 }
 
 fn wait_port_closed(port: u16, limit: Duration) -> bool {
@@ -249,7 +292,7 @@ fn ensure_helper_process(
     let expected = format!("{helper_port} {vpn_port}");
     let old_args = fs::read_to_string(args_path(data_dir)).unwrap_or_default();
     if old_args.trim() != expected {
-        stop_helper(data_dir);
+        stop_helper(data_dir, resources_dir);
         if !wait_port_closed(helper_port, Duration::from_millis(1500)) {
             return Err(format!(
                 "Не удалось остановить старый SOCKS-помощник Discord на порту {helper_port}."
@@ -300,53 +343,31 @@ fn ensure_helper_process(
     ))
 }
 
-/// Включить/обновить помощника для обычного Discord (Electron).
+/// Убрать файлы старого force-proxy, оставшиеся от ShelbyThrone 1.0.
+pub fn cleanup_legacy() -> usize {
+    uninstall().installed
+}
+
+/// Запустить локальный SOCKS-шлюз, через который droute отправляет Discord.
+/// Сами файлы Discord теперь меняет только droute (см. `discord_droute`).
 pub fn ensure(settings: &Settings, data_dir: &Path, resources_dir: &Path) -> Result<String, String> {
-    let report = install(settings);
-    if report.folders == 0 {
-        stop_helper(data_dir);
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = crate::autostart::discord_helper_autostart(false, &exe);
-        }
-        return Ok("Обычный Discord (Electron) не найден — помощник не установлен.".to_string());
-    }
     if let Ok(exe) = std::env::current_exe() {
         let _ = crate::autostart::discord_helper_autostart(true, &exe);
     }
-    let helper = ensure_helper_process(settings, data_dir, resources_dir);
-    let mut parts = vec![format!("Discord: обновлено папок {}", report.installed)];
-    if !report.errors.is_empty() {
-        parts.push(format!(
-            "ошибки: {}",
-            report.errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
-        ));
-    }
-    let helper_error = match &helper {
-        Ok(()) => {
-            parts.push("SOCKS-помощник запущен".to_string());
-            None
-        }
-        Err(e) => {
-            parts.push(format!("SOCKS-помощник: {e}"));
-            Some(e.clone())
-        }
-    };
-    let msg = parts.join("; ");
+    ensure_helper_process(settings, data_dir, resources_dir)?;
+    let msg = "SOCKS-шлюз для droute запущен".to_string();
     self::log(data_dir, &msg);
-    if let Some(e) = helper_error {
-        return Err(e);
-    }
     Ok(msg)
 }
 
-/// Выключить помощника и убрать его файлы из обычного Discord.
+/// Выключить локальный SOCKS-шлюз и убрать старые файлы force-proxy.
 pub fn disable(data_dir: &Path, _resources_dir: &Path) -> String {
-    stop_helper(data_dir);
+    stop_helper(data_dir, _resources_dir);
     if let Ok(exe) = std::env::current_exe() {
         let _ = crate::autostart::discord_helper_autostart(false, &exe);
     }
     let report = uninstall();
-    let mut parts = vec![format!("Discord: очищено папок {}", report.installed)];
+    let mut parts = vec![format!("старые файлы Discord: очищено папок {}", report.installed)];
     if !report.errors.is_empty() {
         parts.push(format!(
             "не удалось удалить (закройте Discord): {}",

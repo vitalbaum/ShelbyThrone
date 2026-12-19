@@ -3,7 +3,6 @@
 //! anytls, ssh, shadowtls; base64/plain-списки, sing-box JSON, v2rayN JSON, Clash YAML.
 //! Одна плохая строка не валит импорт целиком: ошибки копятся в ParseOutput.errors.
 
-use base64::Engine;
 use serde_json::Value;
 
 use crate::models::*;
@@ -2229,6 +2228,7 @@ pub fn parse_share_text(text: &str) -> ParseOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     fn b64(s: &str) -> String {
         base64::engine::general_purpose::STANDARD.encode(s.as_bytes())

@@ -5,7 +5,6 @@
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
-use eframe::egui::Context;
 use shelbythrone_lib::models::{AppSnapshot, CorePhase, RouteMode};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -17,7 +16,6 @@ pub enum TrayCommand {
     ToggleConnection,
     SetMode(RouteMode),
     SetProfile(String),
-    ToggleScanner,
     Restart,
     Quit,
 }
@@ -25,20 +23,21 @@ pub enum TrayCommand {
 #[derive(Clone, PartialEq, Eq)]
 pub struct TrayModel {
     pub running: bool,
+    /// Основной VPN уже поднят (а не только находится в процессе запуска).
+    pub connected: bool,
     pub mode: RouteMode,
     pub profiles: Vec<(String, String)>,
     pub active_id: Option<String>,
-    pub scanner: bool,
 }
 
 impl TrayModel {
     pub fn from_snapshot(s: &AppSnapshot) -> Self {
         Self {
             running: matches!(s.status.phase, CorePhase::Running | CorePhase::Starting),
+            connected: s.status.phase == CorePhase::Running,
             mode: s.settings.mode,
             profiles: s.profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
             active_id: s.active_profile_id.clone(),
-            scanner: s.settings.scanner_enabled,
         }
     }
 }
@@ -87,7 +86,6 @@ fn map_menu(id: &str) -> Option<TrayCommand> {
     match id {
         "open" => Some(TrayCommand::ShowWindow),
         "toggle-connection" => Some(TrayCommand::ToggleConnection),
-        "toggle-scanner" => Some(TrayCommand::ToggleScanner),
         "quit" => Some(TrayCommand::Quit),
         "restart" => Some(TrayCommand::Restart),
         "mode:selected" => Some(TrayCommand::SetMode(RouteMode::Selected)),
@@ -97,41 +95,51 @@ fn map_menu(id: &str) -> Option<TrayCommand> {
     }
 }
 
-fn tray_icon() -> Option<tray_icon::Icon> {
-    let bytes = include_bytes!("../assets/branding/tray.png");
+/// Иконка трея: цветная лента с бирюзовой точкой — VPN поднят, серая
+/// контурная — VPN выключен. Возвращает None при ошибке декодирования PNG.
+pub fn tray_icon(connected: bool) -> Option<tray_icon::Icon> {
+    let bytes = if connected {
+        &include_bytes!("../assets/branding/tray-on.png")[..]
+    } else {
+        &include_bytes!("../assets/branding/tray-off.png")[..]
+    };
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = (img.width(), img.height());
     tray_icon::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
+pub fn tooltip(connected: bool) -> &'static str {
+    if connected {
+        "ShelbyThrone — VPN подключён"
+    } else {
+        "ShelbyThrone — VPN выключен"
+    }
+}
+
 /// Создать иконку трея и повесить обработчики. Вызывать в UI-потоке (в App::new).
-pub fn create_tray(ctx: &Context, tx: Sender<TrayCommand>, model: &TrayModel) -> Option<(TrayIcon, TrayModel)> {
+pub fn create_tray(tx: Sender<TrayCommand>, model: &TrayModel) -> Option<(TrayIcon, TrayModel)> {
     // Левая кнопка: показать/скрыть окно.
     {
         let tx_tray = tx.clone();
-        let ctx_tray = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 let _ = tx_tray.send(TrayCommand::ToggleWindow);
-                ctx_tray.request_repaint();
             }
         }));
     }
     // Пункты меню.
     {
         let tx_menu = tx;
-        let ctx_menu = ctx.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some(cmd) = map_menu(&event.id.0) {
                 let _ = tx_menu.send(cmd);
-                ctx_menu.request_repaint();
             }
         })));
     }
-    let icon = tray_icon()?;
+    let icon = tray_icon(model.connected)?;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip("ShelbyThrone — VPN")
+        .with_tooltip(tooltip(model.connected))
         .with_menu(Box::new(build_menu(model)))
         .with_menu_on_left_click(false)
         .with_menu_on_right_click(true)
