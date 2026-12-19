@@ -310,6 +310,10 @@ pub struct Profile {
     pub source: ProfileSource,
     pub created_at: u64,
     pub tested_at: Option<u64>,
+    /// Версия методики измерения `latency_ms`: 0 — старая (до 1.1.1),
+    /// 2 — Forkop-совместимый второй HTTPS HEAD по открытому соединению.
+    #[serde(default)]
+    pub latency_scheme: u32,
     /// Геолокация сервера (заполняется фоновым lookup по IP; необязательна).
     #[serde(default)]
     pub country: Option<String>,
@@ -815,6 +819,7 @@ impl ProfileInternal {
                 source,
                 created_at: now_ms(),
                 tested_at: None,
+                latency_scheme: 0,
                 country: None,
                 country_code: None,
                 city: None,

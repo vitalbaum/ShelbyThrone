@@ -18,6 +18,7 @@ use crate::flags;
 use crate::tray;
 
 use shelbythrone_lib::doctor;
+use shelbythrone_lib::latency;
 use shelbythrone_lib::models::*;
 use shelbythrone_lib::state::{AppState, ImportAddResult};
 use shelbythrone_lib::updates::{self, ComponentId, StagedAppUpdate, UpdateInfo};
@@ -2950,9 +2951,11 @@ fn spawn_background_tasks(state: Arc<AppState>, skip_discord_bootstrap: bool) {
                 }
             });
     }
-    // Задержка всех серверов: новые и устаревшие профили проверяются сами,
-    // чтобы в списке не оставалось вечных прочерков. Активный сервер, пока VPN
-    // подключён, дополнительно обновляется монитором через реальный выход.
+    // Задержка всех серверов по схеме Forkop: новые и устаревшие профили
+    // проверяются сами каждые 5 минут, чтобы в списке не оставалось вечных
+    // прочерков. Для активного сервера используется уже подключённый туннель,
+    // для остальных — их временный туннель. Быстрый health-check монитора
+    // отвечает только за автопереключение и это число не перезаписывает.
     {
         let st = state.clone();
         let _ = std::thread::Builder::new()
@@ -2964,16 +2967,19 @@ fn spawn_background_tasks(state: Arc<AppState>, skip_discord_bootstrap: bool) {
                     let now = now_ms();
                     let profiles = st.snapshot().profiles;
                     for p in profiles {
-                        // Неудачная проверка тоже обновляет tested_at. Раньше
-                        // «нет ответа» никогда не считалось свежим и мёртвый
-                        // сервер проверялся каждые 30 секунд, а успешный пинг
-                        // жил 10 минут и оставался на экране после падения.
-                        // Теперь любая проверка действительна 2 минуты, затем
-                        // сервер проверяется заново (реально, через туннель).
-                        let stale = p
-                            .tested_at
-                            .map(|t| now.saturating_sub(t) >= 120_000)
-                            .unwrap_or(true);
+                        // Неудачная проверка тоже обновляет tested_at. Любая
+                        // проверка действительна 5 минут (Check interval в
+                        // Forkop), затем сервер проверяется заново реальным
+                        // HTTPS-запросом через его туннель. Так и успешный, и
+                        // «нет ответа» результат обновляются по одному плану.
+                        let stale = p.latency_scheme
+                            != latency::LATENCY_SCHEME_VERSION
+                            || p.tested_at
+                                .map(|t| {
+                                    now.saturating_sub(t)
+                                        >= latency::CHECK_INTERVAL.as_millis() as u64
+                                })
+                                .unwrap_or(true);
                         if !stale {
                             continue;
                         }
@@ -2989,7 +2995,7 @@ fn spawn_background_tasks(state: Arc<AppState>, skip_discord_bootstrap: bool) {
                         // сервера свой таймаут, UI при этом не блокируется.
                         let _ = st.test_profile_blocking(&p.id);
                     }
-                    last_attempt.retain(|_, t| t.elapsed() < Duration::from_secs(120));
+                    last_attempt.retain(|_, t| t.elapsed() < Duration::from_secs(300));
                 }
             });
     }

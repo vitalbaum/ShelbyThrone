@@ -25,12 +25,13 @@ use crate::util;
 
 /// Как часто проверяем активный выход, сколько ошибок подряд терпим и как
 /// быстро разрешаем следующее автопереключение. Четыре ошибки с интервалом
-/// две секунды — это примерно 6–8 секунд, а не две минуты, как было раньше.
+/// две секунды — это примерно 8–10 секунд с учётом таймаута, а не две минуты,
+/// как было раньше.
 const HEALTH_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const HEALTH_FAILURE_THRESHOLD: u32 = 4;
 const AUTO_SWITCH_COOLDOWN: Duration = Duration::from_secs(10);
 /// Проверка оборвавшегося сервера поднимает отдельное временное ядро,
-/// поэтому делаем её реже, чем лёгкий TCP-пинг: раз в 30 секунд.
+/// поэтому делаем её реже, чем проверку активного туннеля: раз в 30 секунд.
 const RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 /// Если после возврата на «оживший» сервер он снова не прошёл проверку,
 /// не дёргаем его каждые пять секунд: даём маршруту минуту на стабилизацию.
@@ -2076,21 +2077,21 @@ impl AppState {
         true
     }
 
-    /// Проверка доступности текущего TCP-сервера раз в две секунды. Четыре
-    /// неудачи подряд (примерно 6–8 секунд) запускают автопереключение.
+    /// Быстрая проверка живости активного туннеля раз в две секунды. Четыре
+    /// неудачи подряд (примерно 8–10 секунд) запускают автопереключение.
     /// UDP-протоколы (Hysteria/TUIC/WireGuard) проверяются по падению процесса.
-    /// Проверка, что через активный туннель реально проходит HTTP-запрос
-    /// (а не только отвечает локальный SOCKS5-порт).
-    fn exit_ping_blocking(port: u16) -> Option<u64> {
-        crate::latency::proxy_http_ping_rtt(port, Duration::from_secs(2)).ok()
-    }
-
-    /// Число для колонки «пинг»: прямой TCP-пинг до точки входа, если его
-    /// удалось измерить. HTTP-время через выход оставляем только запасным
-    /// вариантом — оно включает путь до сайта и обратно и в разы больше.
-    fn display_latency(server: &str, port: u16, fallback_http_ms: u64) -> u64 {
-        crate::latency::direct_tcp_rtt(server, port, Duration::from_millis(1500))
-            .unwrap_or(fallback_http_ms)
+    /// Это только health-check для failover: он не перезаписывает показанный
+    /// пользователю пинг. Пинг обновляется по схеме Forkop (5 минут, 5 секунд)
+    /// в отдельном потоке через `test_profile_blocking`.
+    fn exit_ping_blocking(port: u16) -> Option<u16> {
+        // Для failover достаточно одного HEAD-запроса с коротким таймаутом.
+        // Точный пинг с прогревом считает только test_profile_blocking.
+        crate::latency::proxy_health_check(
+            port,
+            crate::latency::CHECK_URL,
+            Duration::from_secs(2),
+        )
+        .ok()
     }
 
     fn health_probe_tick(&self) {
@@ -2098,7 +2099,7 @@ impl AppState {
         if self.try_recover_previous_blocking() {
             return;
         }
-        let (proxy_url, auto_switch, profile_count, active_id, server, port) = {
+        let (proxy_url, auto_switch, profile_count, active_id) = {
             let mut inner = self.lock_inner();
             if inner.runtime.phase != CorePhase::Running
                 || inner.settings.mode == RouteMode::Direct
@@ -2115,28 +2116,18 @@ impl AppState {
                 }
             }
             inner.runtime.health_probe_at = Some(now);
-            let (server, port) = inner
-                .profiles
-                .iter()
-                .find(|p| p.profile.id == active_id)
-                .map(|p| (p.profile.server.clone(), p.profile.port))
-                .unwrap_or_default();
             (
                 inner.settings.mixed_port,
                 inner.settings.auto_switch,
                 inner.profiles.len(),
                 active_id,
-                server,
-                port,
             )
         };
-        // Проверяем реальный HTTP-выход через текущий туннель, а не только
-        // мгновенный ответ локального SOCKS5-порта.
+        // Проверяем реальный HTTPS-выход через текущий туннель, а не только
+        // мгновенный ответ локального прокси. Это отдельный быстрый health-check;
+        // число в списке профилей меняет только плановая проверка раз в 5 минут.
         let measured = Self::exit_ping_blocking(proxy_url);
         let ok = measured.is_some();
-        let ms = measured
-            .map(|http_ms| Self::display_latency(&server, port, http_ms))
-            .unwrap_or(0);
         let now = now_ms();
         let mut save_profiles = false;
         let failures = {
@@ -2147,11 +2138,6 @@ impl AppState {
                 return;
             }
             if ok {
-                if let Some(p) = inner.profiles.iter_mut().find(|p| p.profile.id == active_id) {
-                    p.profile.latency_ms = Some(ms);
-                    p.profile.tested_at = Some(now);
-                    save_profiles = true;
-                }
                 inner.runtime.health_failures = 0;
                 0
             } else {
@@ -2161,6 +2147,7 @@ impl AppState {
                     if let Some(p) = inner.profiles.iter_mut().find(|p| p.profile.id == active_id) {
                         p.profile.latency_ms = None;
                         p.profile.tested_at = Some(now);
+                        p.profile.latency_scheme = crate::latency::LATENCY_SCHEME_VERSION;
                         save_profiles = true;
                     }
                 }
@@ -2969,7 +2956,8 @@ impl AppState {
         let mut inner = self.lock_inner();
         // Сохраняем замеры задержки и роль «основной / резервный» для профилей
         // с теми же стабильными id — обновление подписки не должно их сбрасывать.
-        let mut old_latency: HashMap<String, (Option<u64>, Option<u64>, bool)> = HashMap::new();
+        let mut old_latency: HashMap<String, (Option<u64>, Option<u64>, bool, u32)> =
+            HashMap::new();
         for old in inner.profiles.iter() {
             old_latency.insert(
                 old.profile.id.clone(),
@@ -2977,14 +2965,16 @@ impl AppState {
                     old.profile.latency_ms,
                     old.profile.tested_at,
                     old.profile.primary,
+                    old.profile.latency_scheme,
                 ),
             );
         }
         for p in new_profiles.iter_mut() {
-            if let Some((lat, tested, primary)) = old_latency.get(&p.profile.id) {
+            if let Some((lat, tested, primary, scheme)) = old_latency.get(&p.profile.id) {
                 p.profile.latency_ms = *lat;
                 p.profile.tested_at = *tested;
                 p.profile.primary = *primary;
+                p.profile.latency_scheme = *scheme;
             }
         }
         let imported = new_profiles.len() as u32;
@@ -3064,17 +3054,11 @@ impl AppState {
             )
         };
         let result: Result<u64, String> = if let Some(port) = exit_proxy {
-            match Self::exit_ping_blocking(port) {
-                Some(http_ms) => Ok(Self::display_latency(
-                    &p.profile.server,
-                    p.profile.port,
-                    http_ms,
-                )),
-                None => Err(
-                    "Проверка через VPN не удалась: VPN-выход не ответил через локальный прокси"
-                        .to_string(),
-                ),
-            }
+            crate::latency::proxy_check_rtt(
+                port,
+                crate::latency::CHECK_URL,
+                crate::latency::CHECK_TIMEOUT,
+            )
         } else {
             // Неактивный сервер проверяем через его собственный временный
             // туннель: открытый TCP-порт ещё не доказывает, что VPN работает.
@@ -3085,7 +3069,6 @@ impl AppState {
                 &settings,
                 &p,
             )
-            .map(|http_ms| Self::display_latency(&p.profile.server, p.profile.port, http_ms))
         };
         let (ok, ms, err) = match result {
             Ok(ms) => (true, ms, None),
@@ -3097,6 +3080,7 @@ impl AppState {
             if let Some(rec) = inner.profiles.iter_mut().find(|x| x.profile.id == id) {
                 rec.profile.tested_at = Some(now);
                 rec.profile.latency_ms = if ok { Some(ms) } else { None };
+                rec.profile.latency_scheme = crate::latency::LATENCY_SCHEME_VERSION;
             }
             let _ = store::save_profiles(&self.data_dir, &inner.profiles);
         }

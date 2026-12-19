@@ -88,9 +88,10 @@ fn log_tail(path: &Path) -> String {
     util::truncate_chars(&util::read_tail_lines(path, 8, 8192).join("\n"), 900)
 }
 
-/// Поднять временное ядро для одного профиля и проверить реальный HTTP-выход.
-/// Возвращает миллисекунды полного HTTP-запроса (для отображения используется
-/// отдельный прямой TCP-пинг). Временные процессы и файлы удаляются при выходе.
+/// Поднять временное ядро для одного профиля и проверить реальный HTTPS-выход.
+/// Возвращает «точную задержку» Forkop: время второго HTTPS HEAD-запроса к его
+/// check URL по уже открытому через туннель соединению. Это число и показывается
+/// в колонке «Пинг». Временные процессы и файлы удаляются при выходе.
 pub fn probe_profile_blocking(
     data_dir: &Path,
     resources_dir: &Path,
@@ -207,7 +208,11 @@ pub fn probe_profile_blocking(
             }
         })?;
 
-        latency::proxy_http_ping_rtt(settings.mixed_port, Duration::from_secs(4))
+        latency::proxy_check_rtt(
+            settings.mixed_port,
+            latency::CHECK_URL,
+            latency::CHECK_TIMEOUT,
+        )
     })();
 
     drop(children);
