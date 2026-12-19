@@ -1484,7 +1484,7 @@ mod tests {
     }
 
     #[test]
-    fn tun_full_uses_dns_through_vpn_and_gvisor_by_default() {
+    fn tun_full_uses_dns_through_vpn_and_mixed_by_default() {
         let dir = test_dir("cfg-full-tun");
         let log = dir.join("core.log");
         let mut settings = base_settings();
@@ -1493,7 +1493,7 @@ mod tests {
         // Пользователь оставил «Как в системе» — в полном TUN это раньше
         // превращалось в системный резолвер, завёрнутый сам в себя.
         settings.dns_mode = DnsMode::System;
-        assert_eq!(settings.tun_stack, TunStack::Gvisor);
+        assert_eq!(settings.tun_stack, TunStack::Mixed);
         let p = profile(
             NodeConfig::Hysteria2(Hysteria2Config {
                 password: "pw".into(),
@@ -1514,7 +1514,7 @@ mod tests {
             core_log: &log,
         })
         .unwrap();
-        assert_eq!(cfg["inbounds"][1]["stack"], "gvisor");
+        assert_eq!(cfg["inbounds"][1]["stack"], "mixed");
         assert_eq!(cfg["dns"]["final"], "dns-remote");
         assert_eq!(cfg["dns"]["servers"][1]["type"], "https");
         assert_eq!(cfg["dns"]["servers"][1]["detour"], "proxy");

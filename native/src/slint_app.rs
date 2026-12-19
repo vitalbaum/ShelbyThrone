@@ -1548,9 +1548,8 @@ impl Controller {
                     .any(|a| a.process_name.eq_ignore_ascii_case(&p.name));
                 ProcessRow {
                     name: p.name.clone().into(),
-                    title: p.title.clone().into(),
                     path: p.path.clone().into(),
-                    initial: process_initial(&p.title, &p.name).into(),
+                    initial: process_initial(&p.name).into(),
                     instances: if p.instances > 1 {
                         format!(
                             "{} {}",
@@ -3130,9 +3129,8 @@ fn rule_set_group(r: &RuleSetInfo) -> &'static str {
     }
 }
 
-fn process_initial(title: &str, name: &str) -> String {
-    let source = if title.trim().is_empty() { name } else { title };
-    source
+fn process_initial(name: &str) -> String {
+    name
         .chars()
         .find(|c| c.is_alphanumeric())
         .and_then(|c| c.to_uppercase().next())

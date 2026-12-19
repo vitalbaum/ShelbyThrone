@@ -65,15 +65,14 @@ pub fn sanitize_settings(s: &mut Settings) -> bool {
         s.appearance = appearance;
         changed = true;
     }
-    // 1.0.0 сохраняла mixed как стандартный стек TUN. На части Windows-систем
-    // mixed ломает весь исходящий трафик (особенно при включённом «весь трафик»).
-    // Один раз переносим старую настройку на gVisor; явный выбор пользователя
-    // после этой миграции больше не перезаписываем.
-    if s.config_version < 2 {
-        if s.tun_enabled && s.tun_stack == TunStack::Mixed {
-            s.tun_stack = TunStack::Gvisor;
+    // Прежние версии по умолчанию выбирали gVisor. Новый стандарт — Mixed.
+    // Один раз переносим старое сохранённое значение; после миграции любой
+    // явный выбор пользователя (в том числе gVisor) больше не перезаписываем.
+    if s.config_version < 3 {
+        if s.tun_stack == TunStack::Gvisor {
+            s.tun_stack = TunStack::Mixed;
         }
-        s.config_version = 2;
+        s.config_version = 3;
         changed = true;
     }
     // Режим «Всё напрямую» убран из интерфейса: старые настройки
@@ -413,29 +412,29 @@ mod tests {
     fn old_settings() -> Settings {
         Settings {
             tun_enabled: true,
-            tun_stack: TunStack::Mixed,
-            config_version: 1,
+            tun_stack: TunStack::Gvisor,
+            config_version: 2,
             ..Settings::default()
         }
     }
 
     #[test]
-    fn old_mixed_tun_is_migrated_to_gvisor_once() {
+    fn old_gvisor_default_is_migrated_to_mixed_once() {
         let mut s = old_settings();
         assert!(sanitize_settings(&mut s));
-        assert_eq!(s.tun_stack, TunStack::Gvisor);
-        assert_eq!(s.config_version, 2);
+        assert_eq!(s.tun_stack, TunStack::Mixed);
+        assert_eq!(s.config_version, 3);
         // Повторная загрузка не должна менять выбор пользователя.
-        s.tun_stack = TunStack::Mixed;
+        s.tun_stack = TunStack::Gvisor;
         assert!(!sanitize_settings(&mut s));
-        assert_eq!(s.tun_stack, TunStack::Mixed, "после миграции Mixed остаётся выбором пользователя");
+        assert_eq!(s.tun_stack, TunStack::Gvisor, "после миграции gVisor остаётся выбором пользователя");
     }
 
     #[test]
-    fn default_tun_stack_is_gvisor() {
+    fn default_tun_stack_is_mixed() {
         let s = Settings::default();
-        assert_eq!(s.tun_stack, TunStack::Gvisor);
-        assert_eq!(s.config_version, 2);
+        assert_eq!(s.tun_stack, TunStack::Mixed);
+        assert_eq!(s.config_version, 3);
         assert_eq!(s.discord_branch, crate::models::DiscordBranch::Electron);
     }
 

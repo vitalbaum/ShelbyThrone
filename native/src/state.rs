@@ -724,6 +724,16 @@ impl AppState {
                         &format!("Убраны фоновые помощники Discord прошлого запуска: {killed_helpers}"),
                     );
                 }
+                if is_admin {
+                    let removed = crate::win::remove_stale_tun_adapters();
+                    if !removed.is_empty() {
+                        util::app_log(
+                            &data_dir,
+                            "info",
+                            &format!("Убраны старые TUN-адаптеры: {}", removed.join(", ")),
+                        );
+                    }
+                }
             }
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -1031,6 +1041,15 @@ impl AppState {
                 .to_string();
             self.fail_core(&msg);
             return Err(msg);
+        }
+        if settings.tun_enabled {
+            let removed = crate::win::remove_stale_tun_adapters();
+            if !removed.is_empty() {
+                self.log(
+                    "info",
+                    &format!("Убраны старые TUN-адаптеры: {}", removed.join(", ")),
+                );
+            }
         }
         let singbox = paths::sing_box_path(&self.resources_dir);
         if !singbox.is_file() {

@@ -48,7 +48,7 @@ fn base_view(theme: &str) -> View {
     v.has_server_flag = true;
     v.mode = "full".into();
     v.transport = "system".into();
-    v.tun_stack = "gvisor".into();
+    v.tun_stack = "mixed".into();
     v.route_title = "Весь трафик через VPN".into();
     v.route_desc = "Все приложения идут через защищённый туннель".into();
     v.route_flow = "VPN".into();
@@ -262,7 +262,7 @@ fn app_rules() -> Vec<AppRow> {
 
 fn process_row(
     name: &str,
-    title: &str,
+    _title: &str,
     path: &str,
     initial: &str,
     instances: &str,
@@ -271,7 +271,6 @@ fn process_row(
 ) -> ProcessRow {
     ProcessRow {
         name: name.into(),
-        title: title.into(),
         path: path.into(),
         initial: initial.into(),
         instances: instances.into(),
@@ -523,6 +522,9 @@ fn main() {
     view.update_count = 1;
     view.app_size = "62,4 МБ".into();
     view.app_notes = "• В приложениях появился диспетчер задач: отмечайте уже запущенные программы без ручного ввода имён.\n• Steam Workshop и Cloudflare базовый — в блоке «Списки от ShelbyThrone», остальные наборы — в «Публичных списках».\n• Автопереключение на резервный сервер и возврат на основной после его восстановления.\n• TUN сам запрашивает права администратора и продолжает подключение после перезапуска.\n• Discord Stable, PTB, Canary и Phoenix/Sunbird работают через VPN отдельным переключателем.\n• Исправлены пинг и счётчики трафика, проверка обновлений больше не падает с HTTP 403. Добавлена чёрная тема.".into();
+    if let Ok(notes) = std::env::var("ST_UI_NOTES") {
+        view.app_notes = notes.into();
+    }
     data.set_view(view.clone());
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "updates.png");
@@ -572,5 +574,11 @@ fn main() {
     slint::platform::update_timers_and_animations();
     save(&ui, &out, "profiles-black.png");
 
-    println!("Готово: {} снимков", 13);
+    let mut view = base_view("black");
+    view.page = "diagnostics".into();
+    data.set_view(view);
+    slint::platform::update_timers_and_animations();
+    save(&ui, &out, "diagnostics.png");
+
+    println!("Готово: {} снимков", 14);
 }

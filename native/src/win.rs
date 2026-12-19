@@ -24,8 +24,6 @@ pub struct OwnedProcess {
 pub struct RunningProcess {
     pub name: String,
     pub path: String,
-    /// Заголовок видимого окна (если оно есть) — помогает узнать программу без пути.
-    pub title: String,
     pub instances: u32,
 }
 
@@ -49,10 +47,6 @@ mod imp {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible,
     };
 
     #[repr(C)]
@@ -169,56 +163,8 @@ mod imp {
         out
     }
 
-    unsafe extern "system" fn enum_window_title(
-        hwnd: windows_sys::Win32::Foundation::HWND,
-        lparam: windows_sys::Win32::Foundation::LPARAM,
-    ) -> windows_sys::Win32::Foundation::BOOL {
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
-        let len = GetWindowTextLengthW(hwnd);
-        if len <= 0 {
-            return 1;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return 1;
-        }
-        let mut buf = vec![0u16; len as usize + 1];
-        let written = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        if written <= 0 {
-            return 1;
-        }
-        let title = String::from_utf16_lossy(&buf[..written as usize])
-            .trim()
-            .to_string();
-        if title.is_empty() {
-            return 1;
-        }
-        let titles = &mut *(lparam as *mut HashMap<u32, String>);
-        // У процесса может быть несколько видимых окон. Для карточки выбираем
-        // самое информативное название, а не первый попавшийся служебный диалог.
-        if titles.get(&pid).map_or(true, |old| title.chars().count() > old.chars().count()) {
-            titles.insert(pid, title);
-        }
-        1
-    }
-
-    fn visible_window_titles() -> HashMap<u32, String> {
-        let mut titles: HashMap<u32, String> = HashMap::new();
-        unsafe {
-            EnumWindows(
-                Some(enum_window_title),
-                &mut titles as *mut HashMap<u32, String> as isize,
-            );
-        }
-        titles
-    }
-
     fn collect_running_processes<F>(
         snapshot: Vec<(u32, String)>,
-        titles: &HashMap<u32, String>,
         mut path_of: F,
     ) -> Vec<RunningProcess>
     where
@@ -227,6 +173,11 @@ mod imp {
         let mut grouped: HashMap<String, RunningProcess> = HashMap::new();
         for (pid, name) in snapshot {
             let lower = name.to_ascii_lowercase();
+            // Только настоящие исполняемые файлы. Псевдопроцессы вроде System
+            // и Idle не являются .exe и не должны попадаться среди приложений.
+            if !lower.ends_with(".exe") {
+                continue;
+            }
             // Собственные ядра и помощники не должны попадать в пользовательский
             // список приложений: их маршрут задаёт сам ShelbyThrone.
             if matches!(
@@ -238,10 +189,6 @@ mod imp {
                     | "xray.exe"
                     | "droute.exe"
                     | "system"
-                    | "idle"
-                    | "registry"
-                    | "memcompression"
-                    | "secure system"
             ) {
                 continue;
             }
@@ -251,43 +198,72 @@ mod imp {
             if path.trim().is_empty() {
                 continue;
             }
-            let title = titles.get(&pid).cloned().unwrap_or_default();
             if let Some(existing) = grouped.get_mut(&lower) {
                 existing.instances = existing.instances.saturating_add(1);
-                if existing.title.is_empty() && !title.is_empty() {
-                    existing.title = title;
-                }
             } else {
                 grouped.insert(
                     lower,
                     RunningProcess {
                         name,
                         path,
-                        title,
                         instances: 1,
                     },
                 );
             }
         }
         let mut out: Vec<RunningProcess> = grouped.into_values().collect();
-        out.sort_by(|a, b| {
-            // Программы с видимыми окнами — наверху, затем фоновые процессы.
-            // Внутри группы — по понятному названию, а не по имени exe.
-            let a_name = if a.title.is_empty() { &a.name } else { &a.title };
-            let b_name = if b.title.is_empty() { &b.name } else { &b.title };
-            a.title
-                .is_empty()
-                .cmp(&b.title.is_empty())
-                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
-        });
+        // Только имена исполняемых файлов, без заголовков окон и без
+        // эвристического деления на «главные» и фоновые процессы.
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         out
     }
 
     /// Запущенные программы для «Диспетчера задач»: по одной строке на exe.
     /// Дубликаты одного приложения объединяются, в строке сохраняется число копий.
     pub fn running_processes() -> Vec<RunningProcess> {
-        let titles = visible_window_titles();
-        collect_running_processes(snapshot_processes(), &titles, process_path)
+        collect_running_processes(snapshot_processes(), process_path)
+    }
+
+    /// Убрать оставшиеся после падения/перезапуска Wintun-адаптеры ShelbyThrone.
+    /// Wintun при занятом имени переименовывает старый адаптер в «ShelbyThrone N».
+    /// Чистим только свои имена, чтобы новый TUN всегда назывался ровно
+    /// «ShelbyThrone». Требует прав администратора; без них просто ничего не делает.
+    pub fn remove_stale_tun_adapters() -> Vec<String> {
+        let script = r#"
+$ProgressPreference = 'SilentlyContinue'
+foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
+    if ($a.Name -match '^ShelbyThrone( [0-9]+)?$') {
+        try {
+            Remove-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction Stop
+            Write-Output $a.Name
+        } catch {}
+    }
+}
+"#;
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ]);
+        cmd.stdin(std::process::Stdio::null());
+        crate::util::apply_no_window(&mut cmd);
+        let Ok(output) = cmd.output() else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.trim().trim_start_matches('\u{feff}'))
+            .filter(|line| line.starts_with("ShelbyThrone"))
+            .map(str::to_string)
+            .collect()
     }
 
     /// PID всех процессов с указанным именем exe (без пути).
@@ -300,7 +276,16 @@ mod imp {
     }
 
     fn normalize_path(p: &str) -> String {
-        p.replace('/', "\\").to_lowercase()
+        let mut s = p.replace('/', "\\").to_lowercase();
+        // std::fs::canonicalize на Windows возвращает verbatim-путь с префиксом
+        // `\\?\`, а QueryFullProcessImageNameW — обычный путь. Без снятия префикса
+        // пути никогда не совпадали и осиротевшие ядра/старые TUN не находились.
+        if let Some(rest) = s.strip_prefix("\\\\?\\unc\\") {
+            s = format!("\\\\{rest}");
+        } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
+            s = rest.to_string();
+        }
+        s
     }
 
     fn path_in_dir(file: &str, dir: &str) -> bool {
@@ -501,19 +486,17 @@ mod imp {
         use super::*;
 
         #[test]
-        fn task_manager_groups_copies_and_keeps_window_titles() {
+        fn task_manager_groups_copies_and_uses_exe_names() {
             let snapshot = vec![
                 (10, "Discord.exe".to_string()),
                 (11, "discord.exe".to_string()),
                 (12, "notepad.exe".to_string()),
                 (13, "sing-box.exe".to_string()),
                 (14, "protected.exe".to_string()),
+                (15, "System".to_string()),
+                (16, "Registry".to_string()),
             ];
-            let titles = HashMap::from([
-                (10, "Discord".to_string()),
-                (11, "Discord — личные сообщения".to_string()),
-            ]);
-            let processes = collect_running_processes(snapshot, &titles, |pid| {
+            let processes = collect_running_processes(snapshot, |pid| {
                 (pid != 14).then(|| format!("C:\\Apps\\{pid}.exe"))
             });
             assert_eq!(processes.len(), 2);
@@ -522,9 +505,10 @@ mod imp {
                 .find(|p| p.name.eq_ignore_ascii_case("discord.exe"))
                 .unwrap();
             assert_eq!(discord.instances, 2);
-            assert!(discord.title.starts_with("Discord"));
+            assert_eq!(discord.name, "Discord.exe");
+            assert!(processes.iter().all(|p| p.name.to_ascii_lowercase().ends_with(".exe")));
             assert!(!processes.iter().any(|p| p.name == "sing-box.exe"));
-            // Программа с видимым окном должна быть выше фоновой.
+            // Сортировка по имени исполняемого файла, без заголовков окон.
             assert_eq!(processes[0].name, "Discord.exe");
         }
 
@@ -534,12 +518,28 @@ mod imp {
                 (20, "Game.exe".to_string()),
                 (21, "GAME.EXE".to_string()),
             ];
-            let processes = collect_running_processes(snapshot, &HashMap::new(), |_| {
+            let processes = collect_running_processes(snapshot, |_| {
                 Some("C:\\Game\\game.exe".to_string())
             });
             assert_eq!(processes.len(), 1);
             assert_eq!(processes[0].instances, 2);
-            assert!(processes[0].title.is_empty());
+            assert_eq!(processes[0].name, "Game.exe");
+        }
+
+        #[test]
+        fn core_path_comparison_ignores_verbatim_prefix() {
+            assert!(path_in_dir(
+                r"C:\Apps\ShelbyThrone\resources\cores\sing-box.exe",
+                r"\\?\C:\Apps\ShelbyThrone\resources\cores"
+            ));
+            assert!(path_in_dir(
+                r"\\?\C:\Apps\ShelbyThrone\resources\cores\xray.exe",
+                r"C:\Apps\ShelbyThrone\resources\cores"
+            ));
+            assert!(path_in_dir(
+                r"\\?\UNC\server\share\cores\sing-box.exe",
+                r"\\server\share\cores"
+            ));
         }
 
         #[test]
@@ -577,6 +577,9 @@ mod imp {
         Vec::new()
     }
     pub fn running_processes() -> Vec<RunningProcess> {
+        Vec::new()
+    }
+    pub fn remove_stale_tun_adapters() -> Vec<String> {
         Vec::new()
     }
     pub fn process_ids_named(_name: &str) -> Vec<u32> {

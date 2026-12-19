@@ -93,8 +93,8 @@ impl LogLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum TunStack {
-    #[default]
     Gvisor,
+    #[default]
     Mixed,
     System,
 }
@@ -234,10 +234,7 @@ impl Default for Settings {
             dns_server: "1.1.1.1".to_string(),
             mtu: 1400,
             tun_enabled: false,
-            // gVisor обрабатывает пакеты в пространстве пользователя и не зависит
-            // от системного TCP-стека. На Windows это заметно надёжнее для TUN
-            // «весь трафик», особенно рядом с VPN-клиентами и фильтрами сети.
-            tun_stack: TunStack::Gvisor,
+            tun_stack: TunStack::Mixed,
             system_proxy: true,
             allow_lan: false,
             launch_at_login: false,
@@ -246,7 +243,7 @@ impl Default for Settings {
             auto_switch: true,
             discord_helper: true,
             discord_branch: DiscordBranch::Electron,
-            config_version: 2,
+            config_version: 3,
             tun_fallback: true,
             log_level: LogLevel::Info,
         }

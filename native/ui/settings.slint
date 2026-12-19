@@ -300,7 +300,8 @@ export component ComponentsPanel inherits Card {
 
 export component AppUpdateCard inherits Card {
     background: @linear-gradient(150deg, Theme.hero-start 0%, Theme.hero-mid 55%, Theme.hero-end 100%);
-    min-height: 220px;
+    // Без фиксированного min-height: иначе карточка остаётся 220 px и
+    // обрезает длинный список изменений. Высота растёт вместе с содержимым.
     VerticalLayout {
         padding-left: 24px;
         padding-right: 24px;
@@ -379,6 +380,7 @@ export component AppUpdateCard inherits Card {
         }
         Rectangle { vertical-stretch: 1; min-height: 12px; background: transparent; }
         HorizontalLayout {
+            alignment: start;
             cross-axis-alignment: center;
             spacing: 12px;
             AppButton {

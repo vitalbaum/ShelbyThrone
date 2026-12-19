@@ -6,12 +6,12 @@ component IntroFeature inherits Rectangle {
     in property <string> title;
     in property <string> desc;
     in property <image> icon;
-    height: 102px;
+    height: intro-layout.preferred-height;
     border-radius: 18px;
     background: Theme.paper;
     border-width: 1px;
     border-color: Theme.line;
-    VerticalLayout {
+    intro-layout := VerticalLayout {
         padding-left: 16px; padding-right: 16px; padding-top: 15px; padding-bottom: 14px;
         spacing: 5px;
         Rectangle {
@@ -190,11 +190,23 @@ export component DiagnosticsPage inherits Rectangle {
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 14px;
-                    IntroFeature { title: "TUN, DNS и маршрут"; desc: "Проверяем петлю до сервера и что DNS в полном режиме уходит через VPN."; icon: @image-url("icons/route.svg"); horizontal-stretch: 1; }
-                    IntroFeature { title: "Системный прокси"; desc: "Смотрим WinINet и доступность локального mixed-порта."; icon: @image-url("icons/globe.svg"); horizontal-stretch: 1; }
-                    IntroFeature { title: "Реальный запрос"; desc: "После проверки делаем запрос через прокси и показываем результат."; icon: @image-url("icons/activity.svg"); horizontal-stretch: 1; }
+                VerticalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 100%;
+                        height: tun-feature.height;
+                        tun-feature := IntroFeature { width: 100%; title: "TUN, DNS и маршрут"; desc: "Проверяем петлю до сервера и что DNS в полном режиме уходит через VPN."; icon: @image-url("icons/route.svg"); }
+                    }
+                    Rectangle {
+                        width: 100%;
+                        height: proxy-feature.height;
+                        proxy-feature := IntroFeature { width: 100%; title: "Системный прокси"; desc: "Смотрим WinINet и доступность локального mixed-порта."; icon: @image-url("icons/globe.svg"); }
+                    }
+                    Rectangle {
+                        width: 100%;
+                        height: request-feature.height;
+                        request-feature := IntroFeature { width: 100%; title: "Реальный запрос"; desc: "После проверки делаем запрос через прокси и показываем результат."; icon: @image-url("icons/activity.svg"); }
+                    }
                 }
                 Rectangle { height: 12px; background: transparent; }
             }

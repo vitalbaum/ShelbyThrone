@@ -535,12 +535,12 @@ component TaskProcessRowView inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             Text {
-                text: root.process-data.title != "" ? root.process-data.title : root.process-data.name;
+                text: root.process-data.name;
                 font-family: "Inter"; font-size: 12.5px; font-weight: 600; color: Theme.ink;
                 wrap: no-wrap; overflow: elide;
             }
             Text {
-                text: root.process-data.title != "" ? root.process-data.name + " · " + root.process-data.path : root.process-data.path;
+                text: root.process-data.path;
                 font-family: "JetBrains Mono"; font-size: 9px; color: Theme.muted;
                 wrap: no-wrap; overflow: elide;
             }
