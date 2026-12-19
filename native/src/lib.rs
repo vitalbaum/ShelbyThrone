@@ -12,6 +12,7 @@ pub mod latency;
 pub mod models;
 pub mod parse;
 pub mod paths;
+pub mod probe;
 pub mod state;
 pub mod store;
 pub mod system_proxy;

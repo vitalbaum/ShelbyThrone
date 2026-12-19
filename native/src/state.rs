@@ -29,7 +29,9 @@ use crate::util;
 const HEALTH_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const HEALTH_FAILURE_THRESHOLD: u32 = 4;
 const AUTO_SWITCH_COOLDOWN: Duration = Duration::from_secs(10);
-const RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+/// Проверка оборвавшегося сервера поднимает отдельное временное ядро,
+/// поэтому делаем её реже, чем лёгкий TCP-пинг: раз в 30 секунд.
+const RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 /// Если после возврата на «оживший» сервер он снова не прошёл проверку,
 /// не дёргаем его каждые пять секунд: даём маршруту минуту на стабилизацию.
 const RECOVERY_RETRY_AFTER_BOUNCE: Duration = Duration::from_secs(60);
@@ -169,6 +171,9 @@ pub struct AppState {
     pub shutdown_started: AtomicBool,
     /// Кэш списка правил: не читает файлы на каждый кадр/опрос.
     pub rule_sets_cache: Mutex<(u64, Vec<RuleSetInfo>)>,
+    /// Временные проверки профилей поднимают собственные ядра, поэтому их
+    /// нельзя запускать параллельно: иначе они будут спорить за порты/память.
+    pub probe_lock: Mutex<()>,
 }
 
 // ---------------------------------------------------------------------------
@@ -827,6 +832,7 @@ impl AppState {
         discord_lock: Mutex::new(()),
         shutdown_started: AtomicBool::new(false),
         rule_sets_cache: Mutex::new((u64::MAX, Vec::new())),
+        probe_lock: Mutex::new(()),
     });
         {
             let g = state.lock_inner();
@@ -1157,6 +1163,33 @@ impl AppState {
                 }
             }
         }
+        if was_tun {
+            // Пока TUN только что удалён, часть DNS-ответов могла ещё лететь
+            // в Windows и заново попасть в кэш уже после первого flushdns.
+            // Один отложенный повтор гарантирует, что к моменту следующего
+            // запроса приложения увидят DNS роутера (Forkop), а не старые
+            // ответы sing-box. Само ядро к этому моменту уже остановлено.
+            let dir = self.data_dir.clone();
+            let _ = std::thread::Builder::new()
+                .name("shelby-dns-cleanup".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    match crate::win::flush_dns_cache() {
+                        Ok(()) => util::app_log(
+                            &dir,
+                            "info",
+                            "DNS-кэш Windows сброшен повторно: ipconfig /flushdns (после остановки TUN)",
+                        ),
+                        Err(e) => util::app_log(
+                            &dir,
+                            "warn",
+                            &format!(
+                                "Повторный сброс DNS-кэша после остановки TUN не удался: {e}"
+                            ),
+                        ),
+                    }
+                });
+        }
         {
             let mut inner = self.lock_inner();
             inner.runtime.sing_box = None;
@@ -1197,7 +1230,7 @@ impl AppState {
     /// Запуск ядра. Вызывать, удерживая op_lock и не удерживая inner.
     /// `allow_without_profile` — разрешить локальный inbound без VPN-профиля (мастер).
     pub fn start_core_locked(&self, allow_without_profile: bool) -> Result<(), String> {
-        let (settings, profile, enabled, domain_rules, app_rules) = {
+        let (settings, profile, enabled, domain_rules, app_rules, all_profiles) = {
             let inner = self.lock_inner();
             (
                 inner.settings.clone(),
@@ -1205,6 +1238,7 @@ impl AppState {
                 inner.enabled_rule_sets.clone(),
                 inner.domain_rules.clone(),
                 inner.app_rules.clone(),
+                inner.profiles.clone(),
             )
         };
         // Убираем предыдущие процессы (предыдущее соединение).
@@ -1348,7 +1382,7 @@ impl AppState {
                     })
                     .collect();
             let core_log = paths::core_log_path(&self.data_dir);
-            let cfg = config_singbox::build_config(&ConfigInput {
+            let mut cfg = config_singbox::build_config(&ConfigInput {
                 settings: &settings,
                 profile: profile.as_ref(),
                 xray_port,
@@ -1357,6 +1391,12 @@ impl AppState {
                 app_rules: &app_rules,
                 core_log: &core_log,
             })?;
+            if settings.tun_enabled {
+                // Фоновые проверки других серверов не должны уходить в этот
+                // же TUN (иначе пинг измеряется через активный VPN и врёт).
+                let extra = config_singbox::all_server_tun_excludes(&all_profiles);
+                config_singbox::add_tun_excludes(&mut cfg, &extra);
+            }
             let cfg_path = paths::sing_box_config_path(&self.data_dir);
             util::write_json(&cfg_path, &cfg)?;
             // В release не проверяем весь конфиг через отдельный sing-box: это
@@ -1911,10 +1951,11 @@ impl AppState {
         false
     }
 
-    /// Раз в несколько секунд проверять, ожил ли оборвавшийся сервер, и сразу
-    /// возвращаться на него, даже если сейчас работает резервный.
+    /// Раз в 30 секунд проверять, ожил ли оборвавшийся сервер (настоящим
+    /// запросом через его туннель), и сразу возвращаться на него, даже если
+    /// сейчас работает резервный.
     fn try_recover_previous_blocking(&self) -> bool {
-        let (target_id, active_id, server, port) = {
+        let (target_id, active_id, target_profile, settings) = {
             let mut inner = self.lock_inner();
             if inner.runtime.phase != CorePhase::Running
                 || !inner.settings.auto_switch
@@ -1933,13 +1974,16 @@ impl AppState {
                 inner.runtime.recovery_probe_at = None;
                 return false;
             }
-            let Some(target) = inner.profiles.iter().find(|p| p.profile.id == target_id) else {
+            let Some(target_profile) = inner
+                .profiles
+                .iter()
+                .find(|p| p.profile.id == target_id)
+                .cloned()
+            else {
                 inner.runtime.auto_recovery_target = None;
                 inner.runtime.recovery_probe_at = None;
                 return false;
             };
-            let target_server = target.profile.server.clone();
-            let target_port = target.profile.port;
             let now = Instant::now();
             // Если этот же сервер уже «оживал», но снова сломался, не
             // переключаемся туда каждые пять секунд: ждём минуту стабильности.
@@ -1960,9 +2004,23 @@ impl AppState {
             // Отметим начало пробы сразу, чтобы следующий тик не запустил её
             // параллельно. Следующая попытка — через интервал восстановления.
             inner.runtime.recovery_probe_at = Some(now + RECOVERY_PROBE_INTERVAL);
-            (target_id, active_id, target_server, target_port)
+            (
+                target_id,
+                active_id,
+                target_profile,
+                inner.settings.clone(),
+            )
         };
-        let alive = util::tcp_connect(&server, port, Duration::from_millis(1800)).0;
+        let alive = {
+            let _probe_guard = self.probe_lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::probe::probe_profile_blocking(
+                &self.data_dir,
+                &self.resources_dir,
+                &settings,
+                &target_profile,
+            )
+            .is_ok()
+        };
         if !alive {
             return false;
         }
@@ -1988,11 +2046,13 @@ impl AppState {
         };
         self.log(
             "info",
-            &format!("Сервер «{target_name}» снова отвечает — возвращаю его основным"),
+            &format!(
+                "Сервер «{target_name}» снова проходит проверку через VPN — возвращаю его основным"
+            ),
         );
         if let Err(e) = self.set_active_profile_blocking(Some(target_id.clone())) {
             self.log("error", &format!("Не удалось вернуться на «{target_name}»: {e}"));
-            // Порт открыт, но полноценно подняться не удалось. Не оставляем
+            // Проверка прошла, но полноценно подняться не удалось. Не оставляем
             // человека с ошибкой: уходим обратно на резервный и не пробуем этот
             // же «оживший» сервер снова целую минуту.
             {
@@ -2019,9 +2079,18 @@ impl AppState {
     /// Проверка доступности текущего TCP-сервера раз в две секунды. Четыре
     /// неудачи подряд (примерно 6–8 секунд) запускают автопереключение.
     /// UDP-протоколы (Hysteria/TUIC/WireGuard) проверяются по падению процесса.
-    /// Пинг до фактического выхода — маленький HTTP-запрос без TLS через VPN.
+    /// Проверка, что через активный туннель реально проходит HTTP-запрос
+    /// (а не только отвечает локальный SOCKS5-порт).
     fn exit_ping_blocking(port: u16) -> Option<u64> {
         crate::latency::proxy_http_ping_rtt(port, Duration::from_secs(2)).ok()
+    }
+
+    /// Число для колонки «пинг»: прямой TCP-пинг до точки входа, если его
+    /// удалось измерить. HTTP-время через выход оставляем только запасным
+    /// вариантом — оно включает путь до сайта и обратно и в разы больше.
+    fn display_latency(server: &str, port: u16, fallback_http_ms: u64) -> u64 {
+        crate::latency::direct_tcp_rtt(server, port, Duration::from_millis(1500))
+            .unwrap_or(fallback_http_ms)
     }
 
     fn health_probe_tick(&self) {
@@ -2029,7 +2098,7 @@ impl AppState {
         if self.try_recover_previous_blocking() {
             return;
         }
-        let (proxy_url, auto_switch, profile_count, active_id) = {
+        let (proxy_url, auto_switch, profile_count, active_id, server, port) = {
             let mut inner = self.lock_inner();
             if inner.runtime.phase != CorePhase::Running
                 || inner.settings.mode == RouteMode::Direct
@@ -2046,18 +2115,28 @@ impl AppState {
                 }
             }
             inner.runtime.health_probe_at = Some(now);
+            let (server, port) = inner
+                .profiles
+                .iter()
+                .find(|p| p.profile.id == active_id)
+                .map(|p| (p.profile.server.clone(), p.profile.port))
+                .unwrap_or_default();
             (
                 inner.settings.mixed_port,
                 inner.settings.auto_switch,
                 inner.profiles.len(),
                 active_id,
+                server,
+                port,
             )
         };
         // Проверяем реальный HTTP-выход через текущий туннель, а не только
         // мгновенный ответ локального SOCKS5-порта.
         let measured = Self::exit_ping_blocking(proxy_url);
         let ok = measured.is_some();
-        let ms = measured.unwrap_or(0);
+        let ms = measured
+            .map(|http_ms| Self::display_latency(&server, port, http_ms))
+            .unwrap_or(0);
         let now = now_ms();
         let mut save_profiles = false;
         let failures = {
@@ -2974,25 +3053,44 @@ impl AppState {
                 error: Some("Профиль не найден. Возможно, он был удалён.".to_string()),
             };
         };
-    let exit_proxy = {
-        let inner = self.lock_inner();
-        let active = inner.runtime.phase == CorePhase::Running
-            && inner.settings.mode != RouteMode::Direct
-            && inner.active_profile_id.as_deref() == Some(id);
-        active.then_some(inner.settings.mixed_port)
-    };
-    let (ok, ms, err) = if let Some(port) = exit_proxy {
-        match Self::exit_ping_blocking(port) {
-            Some(ms) => (true, ms, None),
-            None => (
-                false,
-                0,
-                Some("VPN-выход не ответил через локальный прокси".to_string()),
-            ),
-        }
-    } else {
-        util::tcp_connect(&p.profile.server, p.profile.port, Duration::from_secs(4))
-    };
+        let (exit_proxy, settings) = {
+            let inner = self.lock_inner();
+            let active = inner.runtime.phase == CorePhase::Running
+                && inner.settings.mode != RouteMode::Direct
+                && inner.active_profile_id.as_deref() == Some(id);
+            (
+                active.then_some(inner.settings.mixed_port),
+                inner.settings.clone(),
+            )
+        };
+        let result: Result<u64, String> = if let Some(port) = exit_proxy {
+            match Self::exit_ping_blocking(port) {
+                Some(http_ms) => Ok(Self::display_latency(
+                    &p.profile.server,
+                    p.profile.port,
+                    http_ms,
+                )),
+                None => Err(
+                    "Проверка через VPN не удалась: VPN-выход не ответил через локальный прокси"
+                        .to_string(),
+                ),
+            }
+        } else {
+            // Неактивный сервер проверяем через его собственный временный
+            // туннель: открытый TCP-порт ещё не доказывает, что VPN работает.
+            let _probe_guard = self.probe_lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::probe::probe_profile_blocking(
+                &self.data_dir,
+                &self.resources_dir,
+                &settings,
+                &p,
+            )
+            .map(|http_ms| Self::display_latency(&p.profile.server, p.profile.port, http_ms))
+        };
+        let (ok, ms, err) = match result {
+            Ok(ms) => (true, ms, None),
+            Err(e) => (false, 0, Some(e)),
+        };
         let now = now_ms();
         {
             let mut inner = self.lock_inner();
@@ -3002,27 +3100,11 @@ impl AppState {
             }
             let _ = store::save_profiles(&self.data_dir, &inner.profiles);
         }
-    ProfileTestResult {
+        ProfileTestResult {
             id: id.to_string(),
             latency_ms: if ok { Some(ms) } else { None },
             ok,
-            error: if ok {
-                None
-            } else {
-            Some(if exit_proxy.is_some() {
-                format!(
-                    "Проверка через VPN не удалась: {}",
-                    err.unwrap_or_else(|| "ошибка подключения".to_string())
-                )
-            } else {
-                format!(
-                    "Сервер {}:{} не ответил: {}",
-                    p.profile.server,
-                    p.profile.port,
-                    err.unwrap_or_else(|| "ошибка подключения".to_string())
-                )
-            })
-            },
+            error: err,
         }
     }
 

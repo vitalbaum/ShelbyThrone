@@ -2964,11 +2964,16 @@ fn spawn_background_tasks(state: Arc<AppState>, skip_discord_bootstrap: bool) {
                     let now = now_ms();
                     let profiles = st.snapshot().profiles;
                     for p in profiles {
-                        let stale = p.latency_ms.is_none()
-                            || p.latency_ms == Some(0)
-                            || p.tested_at
-                                .map(|t| now.saturating_sub(t) >= 600_000)
-                                .unwrap_or(true);
+                        // Неудачная проверка тоже обновляет tested_at. Раньше
+                        // «нет ответа» никогда не считалось свежим и мёртвый
+                        // сервер проверялся каждые 30 секунд, а успешный пинг
+                        // жил 10 минут и оставался на экране после падения.
+                        // Теперь любая проверка действительна 2 минуты, затем
+                        // сервер проверяется заново (реально, через туннель).
+                        let stale = p
+                            .tested_at
+                            .map(|t| now.saturating_sub(t) >= 120_000)
+                            .unwrap_or(true);
                         if !stale {
                             continue;
                         }

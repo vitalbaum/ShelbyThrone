@@ -1,16 +1,18 @@
-//! Измерение задержки VPN без TLS и HTTP.
+//! Здесь два разных измерения, и путать их нельзя.
 //!
-//! Раньше «пинг» был полным HTTPS-запросом через локальный прокси, а затем —
-//! только SOCKS5-рукопожатием. И то и другое не является честной задержкой до
-//! выхода: TLS добавляет лишние круги, а многие ядра (особенно с мультиплексом
-//! и XHTTP) отвечают на SOCKS5 CONNECT сразу, до подключения к цели. Отсюда
-//! вечные «1 мс» у активного сервера. Теперь измеряем крошечный HTTP-запрос
-//! `/generate_204` (без TLS) до публичного хоста через VPN: от SOCKS5 CONNECT
-//! до первого байта HTTP-ответа. Это включает реальный выход и исключает
-//! локальный обман SOCKS5, оставаясь накладными расходами в один RTT.
+//! 1. `direct_tcp_rtt` — число для колонки «Пинг». Это один TCP-обмен с самой
+//!    точкой входа VPN, без прокси и без выхода в интернет: примерно то же,
+//!    что показывает обычный `ping` до сервера.
+//! 2. `proxy_http_ping_rtt` — проверка, что туннель ДЕЙСТВИТЕЛЬНО работает:
+//!    крошечный HTTP GET `/generate_204` (без TLS) через SOCKS5 до публичного
+//!    хоста. Раньше это число показывали как «пинг», но оно включает ещё и
+//!    путь от выхода VPN до сайта и обратно, поэтому бывает в разы больше
+//!    настоящего пинга до сервера. Оставляем его только как проверку выхода:
+//!    она исключает ложный «1 мс», который некоторые ядра (мультиплекс, XHTTP)
+//!    отдают на SOCKS5 CONNECT ещё до реального подключения.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 pub const PING_HOST: &str = "www.gstatic.com";
@@ -106,12 +108,56 @@ pub fn proxy_tcp_rtt(
     Ok(ms)
 }
 
-/// Честный пинг активного выхода через VPN: HTTP GET `/generate_204` без TLS.
+/// Прямой TCP-пинг до самого VPN-сервера, без прокси и без VPN.
+///
+/// Именно эту величину пользователь видит как «пинг сервера»: один SYN →
+/// SYN-ACK до точки входа. Она не включает второй-третий round-trip до
+/// сайта-эха через выход VPN, поэтому не завышена в разы по сравнению с
+/// обычным `ping` до сервера. Время резолвинга имени сюда не входит: адреса
+/// определяются заранее, секундомер запускается перед TCP-подключением.
+///
+/// Функция НЕ проверяет, работает ли VPN-протокол на этом порту. Для этого
+/// используется отдельная проверка туннеля.
+pub fn direct_tcp_rtt(host: &str, port: u16, timeout: Duration) -> Result<u64, String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Err("Пустой адрес VPN-сервера".to_string());
+    }
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS {host}: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("DNS не вернул адресов для {host}"));
+    }
+    let started = Instant::now();
+    let mut last_err = String::new();
+    for addr in addrs {
+        let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, remaining.max(Duration::from_millis(50))) {
+            Ok(_stream) => return Ok(started.elapsed().as_millis().max(1) as u64),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(if last_err.is_empty() {
+        format!("{host}:{port} не ответил за {} мс", timeout.as_millis())
+    } else {
+        format!("{host}:{port}: {last_err}")
+    })
+}
+
+/// Проверка реального выхода через VPN: HTTP GET `/generate_204` без TLS.
 ///
 /// Некоторые ядра отвечают на SOCKS5 CONNECT мгновенно (XHTTP, мультиплекс),
 /// поэтому измерение только рукопожатия даёт 1 мс. Здесь же отсчёт идёт до
-/// первого байта настоящего HTTP-ответа от публичного хоста. Это не «скорость
-/// загрузки» и не HTTPS: один крошечный запрос, один RTT до выхода.
+/// первого байта настоящего HTTP-ответа от публичного хоста. Это подтверждает,
+/// что через туннель действительно проходит трафик. Для числа в колонке «Пинг»
+/// используйте `direct_tcp_rtt`: это время включает путь до сайта-эха.
 pub fn proxy_http_ping_rtt(proxy_port: u16, timeout: Duration) -> Result<u64, String> {
     let started = Instant::now();
     let mut stream = socks_connect(proxy_port, PING_HOST, PING_PORT, timeout)?;
@@ -272,5 +318,25 @@ mod tests {
         // Вспомогательная проверка длины: IPv6-адрес в ответе занимает 16+2 байта.
         let addr = std::net::Ipv6Addr::LOCALHOST;
         assert_eq!(addr.octets().len() + 2, 18);
+    }
+
+    #[test]
+    fn direct_tcp_rtt_measures_a_listening_socket() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        let ms = direct_tcp_rtt("127.0.0.1", port, Duration::from_secs(2)).unwrap();
+        assert!(ms >= 1 && ms < 2000, "неожиданная задержка {ms}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn direct_tcp_rtt_reports_a_closed_port() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(direct_tcp_rtt("127.0.0.1", port, Duration::from_secs(1)).is_err());
     }
 }

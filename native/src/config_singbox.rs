@@ -33,6 +33,15 @@ const PRIVATE_CIDRS: [&str; 8] = [
     "fe80::/10",
 ];
 
+/// Сколько секунд приложениям разрешено помнить настоящий IP, полученный
+/// через VPN-DNS в TUN-режиме. После выключения ShelbyThrone роутерный Forkop
+/// умеет заворачивать домены только тогда, когда приложение снова спросит
+/// DNS. С пятиминутным TTL приложение ещё долго ходит по старым реальным IP
+/// мимо Forkop. Короткий TTL заставляет переспросить адрес вскоре после
+/// отключения; `ipconfig /flushdns` при этом очищает кэш Windows, а временный
+/// TTL — кэши самих приложений (браузер, Discord и т. п.).
+const TUN_DNS_TTL_SECS: u32 = 15;
+
 fn tls_obj(tls: &TlsCfg, force_enabled: bool) -> Option<Value> {
     if !tls.enabled && !force_enabled && !tls.reality_enabled {
         return None;
@@ -576,6 +585,51 @@ fn tun_server_excludes(profile: Option<&ProfileInternal>) -> Vec<String> {
     out
 }
 
+/// Адреса серверов ВСЕХ профилей, которые нужно исключить из TUN.
+///
+/// Фоновые проверки доступности открывают соединение к неактивному серверу.
+/// Если его адрес не исключён, в TUN-режиме такая проверка сама уходит в
+/// активный туннель: «пинг» неактивного сервера оказывается суммой пути через
+/// другой сервер и не имеет ничего общего с реальной задержкой до него.
+/// Кроме того, проверка через чужой выход может «успешно» достучаться до
+/// сервера, который с этой машины напрямую недоступен, и показать ложный пинг.
+pub fn all_server_tun_excludes(profiles: &[ProfileInternal]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in profiles {
+        for cidr in tun_server_excludes(Some(p)) {
+            if !out.contains(&cidr) {
+                out.push(cidr);
+            }
+        }
+    }
+    out
+}
+
+/// Дополнить `route_exclude_address` TUN-входа адресами остальных серверов.
+/// Само поле генерирует `build_config`; здесь только добавляем адреса в уже
+/// собранный JSON, не меняя публичный `ConfigInput` и его многочисленные тесты.
+pub fn add_tun_excludes(config: &mut Value, excludes: &[String]) {
+    let Some(inbounds) = config.get_mut("inbounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for inbound in inbounds {
+        if inbound.get("type").and_then(Value::as_str) != Some("tun") {
+            continue;
+        }
+        let Some(list) = inbound
+            .get_mut("route_exclude_address")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for cidr in excludes {
+            if !list.iter().any(|v| v.as_str() == Some(cidr.as_str())) {
+                list.push(Value::String(cidr.clone()));
+            }
+        }
+    }
+}
+
 /// Правила маршрутизации для доменов/IP. `outbound` — "proxy" или "direct".
 fn domain_rule_objects(rules: &[&DomainRule], outbound: &str, target: &mut Vec<Value>) {
     let mut domains: Vec<String> = Vec::new();
@@ -655,7 +709,7 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
     // трафик», и в «Только выбранное») используем DNS поверх VPN. Для явно
     // выбранных UDP/TCP/DoH это делает detour ниже.
     let tun_proxy_dns = s.tun_enabled && proxy_available;
-    let dns = match s.dns_mode {
+    let mut dns = match s.dns_mode {
         DnsMode::System if tun_proxy_dns => json!({
             "servers": [
                 {"type": "local", "tag": "dns-local"},
@@ -693,6 +747,16 @@ pub fn build_config(input: &ConfigInput<'_>) -> Result<Value, String> {
             })
         }
     };
+    if tun_proxy_dns {
+        if let Some(obj) = dns.as_object_mut() {
+            obj.insert(
+                "rules".into(),
+                json!([
+                    {"action": "route-options", "rewrite_ttl": TUN_DNS_TTL_SECS}
+                ]),
+            );
+        }
+    }
 
     // --- inbounds ---
     let mut inbounds: Vec<Value> = Vec::new();
@@ -1520,7 +1584,60 @@ mod tests {
         assert_eq!(cfg["dns"]["servers"][1]["detour"], "proxy");
         assert_eq!(cfg["route"]["final"], "proxy");
         assert_eq!(cfg["inbounds"][1]["route_exclude_address"], serde_json::json!(["203.0.113.7/32"]));
+        assert_eq!(
+            cfg["dns"]["rules"],
+            serde_json::json!([
+                {"action": "route-options", "rewrite_ttl": TUN_DNS_TTL_SECS}
+            ])
+        );
         check_with_singbox(&cfg, "cfg-full-tun").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tun_excludes_every_known_server_not_only_active() {
+        let dir = test_dir("cfg-all-server-excludes");
+        let log = dir.join("core.log");
+        let mut settings = base_settings();
+        settings.tun_enabled = true;
+        settings.mode = RouteMode::Full;
+        let make = |server: &str| {
+            profile(
+                NodeConfig::Hysteria2(Hysteria2Config {
+                    password: "pw".into(),
+                    sni: Some("h.example.com".into()),
+                    insecure: true,
+                    ..Default::default()
+                }),
+                server,
+                443,
+            )
+        };
+        let active = make("203.0.113.7");
+        let other = make("198.51.100.9");
+        let mut cfg = build_config(&ConfigInput {
+            settings: &settings,
+            profile: Some(&active),
+            xray_port: None,
+            rule_sets: &[],
+            domain_rules: &[],
+            app_rules: &[],
+            core_log: &log,
+        })
+        .unwrap();
+        let all = all_server_tun_excludes(&[active, other]);
+        assert!(all.contains(&"203.0.113.7/32".to_string()));
+        assert!(all.contains(&"198.51.100.9/32".to_string()));
+        add_tun_excludes(&mut cfg, &all);
+        let excluded = cfg["inbounds"][1]["route_exclude_address"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        assert!(excluded.contains(&"203.0.113.7/32"), "{excluded:?}");
+        assert!(excluded.contains(&"198.51.100.9/32"), "{excluded:?}");
+        check_with_singbox(&cfg, "cfg-all-server-excludes").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
